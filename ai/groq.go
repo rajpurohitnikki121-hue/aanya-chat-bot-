@@ -34,7 +34,6 @@ type ResponseFormatArgs struct {
 	ReactionEmoji   string `json:"reaction_emoji"`
 	StickerCategory string `json:"sticker_category"`
 	SendVoiceNote   string `json:"send_voice_note"`
-	SendImagePrompt string `json:"send_image_prompt"`
 }
 
 type GroqClient struct {
@@ -72,7 +71,7 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 					},
 					"reaction_emoji": map[string]interface{}{
 						"type":        "string",
-						"description": "Choose from [❤️, 🥰, 😍, 🤣, 😂, 😭, 🥹, 🔥, ✨, 👀, 👍, 👏, 🙏, 👌, 💯, 💔, 🤔, 🤨, 😐, 💅,🕊,👻,🗿] or 'no_reaction'.",
+						"description": "Choose from [❤️, 🥰, 😍, 🤣, 😂, 😭, 🥹, 🔥, ✨, 👀, 👍, 👏, 🙏, 👌, 💯, 💔, 🤔, 🤨, 😐, 💅, 🕊, 👻, 🗿, 🥀, 🎀, 🙂, 🔪, 🙄, 😋, 😗, 🖐, 🥲, 🤡, 😒] or 'no_reaction'.",
 					},
 					"sticker_category": map[string]interface{}{
 						"type":        "string",
@@ -82,12 +81,8 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 						"type":        "string",
 						"description": "If sending a voice note, write the exact text. Use non-verbal vocalizations (laughs, sighs, hesitations, etc) for emotion. Otherwise 'no_voice'. CRITICAL: If you use this, you MUST set reply_text to 'no_output'.",
 					},
-					"send_image_prompt": map[string]interface{}{
-						"type":        "string",
-						"description": "If you want to generate and send an image, write a short visual description here. Otherwise 'no_image'. CRITICAL: If you use this, you MUST set reply_text to 'no_output'.",
-					},
 				},
-				"required": []string{"reply_text", "reaction_emoji", "sticker_category", "send_voice_note", "send_image_prompt"},
+				"required": []string{"reply_text", "reaction_emoji", "sticker_category", "send_voice_note"},
 			},
 		},
 	}
@@ -152,7 +147,6 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 		ReactionEmoji:   "no_reaction",
 		StickerCategory: "no_sticker",
 		SendVoiceNote:   "no_voice",
-		SendImagePrompt: "no_image",
 	}
 
 	if len(choice.ToolCalls) > 0 {
