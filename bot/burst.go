@@ -11,9 +11,9 @@ import (
 type BurstCallback func(c tele.Context, aggregatedText string)
 
 type BurstItem struct {
-	Context   tele.Context
-	Messages  []string
-	Timer     *time.Timer
+	Context  tele.Context
+	Messages []string
+	Timer    *time.Timer
 }
 
 type BurstManager struct {
