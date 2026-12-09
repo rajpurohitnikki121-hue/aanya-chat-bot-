@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"time"
 
 	tele "gopkg.in/telebot.v3"
@@ -16,15 +15,17 @@ import (
 	"kavya/ai"
 	"kavya/config"
 	"kavya/db"
+	"kavya/games"
 	"kavya/stickers"
 )
 
 type KavyaBot struct {
-	teleBot  *tele.Bot
-	cfg      *config.Config
-	aiClient *ai.GroqClient
-	store    db.Store
-	burst    *BurstManager
+	teleBot    *tele.Bot
+	cfg        *config.Config
+	aiClient   *ai.GroqClient
+	store      db.Store
+	gamesStore *games.Store
+	burst      *BurstManager
 }
 
 func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
@@ -37,6 +38,19 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("telebot init error: %w", err)
 	}
+
+	// Auto-detect the persona's name from the bot's actual Telegram profile
+	// (whatever you named it in @BotFather) unless BOT_NAME was explicitly
+	// set in .env to override it. This way renaming the bot on Telegram is
+	// enough — no code/env change needed for the AI to pick up the new name.
+	if cfg.BotName == "" && b.Me != nil {
+		if b.Me.FirstName != "" {
+			cfg.BotName = b.Me.FirstName
+		} else if b.Me.Username != "" {
+			cfg.BotName = b.Me.Username
+		}
+	}
+	log.Printf("Persona name resolved to: %s", cfg.BotName)
 
 	aiClient := ai.NewGroqClient(cfg.GroqAPIKey, cfg.GroqModel, cfg.GroqVisionModel)
 
@@ -58,15 +72,24 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 		store = sqliteStore
 	}
 
+	gamesStore, err := games.NewStore("data/games.db")
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize games store: %w", err)
+	}
+
 	kb := &KavyaBot{
-		teleBot:  b,
-		cfg:      cfg,
-		aiClient: aiClient,
-		store:    store,
+		teleBot:    b,
+		cfg:        cfg,
+		aiClient:   aiClient,
+		store:      store,
+		gamesStore: gamesStore,
 	}
 
 	kb.burst = NewBurstManager(cfg.BurstDelaySec, kb.handleAggregatedMessage)
 	kb.registerHandlers()
+	games.RegisterTruthOrDare(kb.teleBot, kb.gamesStore)
+	games.RegisterQuiz(kb.teleBot, kb.gamesStore)
+	games.RegisterTicTacToe(kb.teleBot, kb.gamesStore)
 	return kb, nil
 }
 
@@ -81,6 +104,30 @@ func (kb *KavyaBot) registerHandlers() {
 		greeting := fmt.Sprintf("hey %s what's up", ai.SanitizeText(userName))
 		_ = kb.store.SaveMessage(c.Chat().ID, "assistant", greeting)
 		return c.Send(greeting)
+	})
+
+	kb.teleBot.Handle("/coins", func(c tele.Context) error {
+		balance, err := kb.gamesStore.GetBalance(c.Chat().ID, c.Sender().ID)
+		if err != nil {
+			return c.Send("coins check nahi kar payi abhi, thodi der baad try karo")
+		}
+		return c.Send(fmt.Sprintf("🪙 Tumhare paas %d coins hain", balance))
+	})
+
+	kb.teleBot.Handle("/leaderboard", func(c tele.Context) error {
+		entries, err := kb.gamesStore.Leaderboard(c.Chat().ID, 10)
+		if err != nil || len(entries) == 0 {
+			return c.Send("Abhi tak koi coins nahi kamaya — games khelo! /truthdare /quiz /tictactoe")
+		}
+		text := "🏆 Leaderboard:\n"
+		for i, e := range entries {
+			text += fmt.Sprintf("%d. %s — %d 🪙\n", i+1, e.FirstName, e.Balance)
+		}
+		return c.Send(text)
+	})
+
+	kb.teleBot.Handle("/games", func(c tele.Context) error {
+		return c.Send("Available games:\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/coins — your balance\n/leaderboard — top coin earners")
 	})
 
 	kb.teleBot.Handle("/reset", func(c tele.Context) error {
@@ -277,17 +324,6 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 		}
 	}
 
-	if aiResp.SendImagePrompt != "" && aiResp.SendImagePrompt != "no_image" {
-		_ = kb.store.SaveMessage(chatID, "assistant", "[Image Sent]: "+aiResp.SendImagePrompt)
-		_ = c.Notify(tele.UploadingPhoto)
-		time.Sleep(2 * time.Second)
-		encodedPrompt := url.QueryEscape(aiResp.SendImagePrompt)
-		imageURL := fmt.Sprintf("https://image.pollinations.ai/prompt/%s?width=1024&height=1024&nologo=true", encodedPrompt)
-		photo := &tele.Photo{File: tele.FromURL(imageURL)}
-		if err := c.Send(photo); err != nil {
-			log.Printf("Error sending generated image: %v", err)
-		}
-	}
 }
 
 func (kb *KavyaBot) sendReaction(chatID int64, messageID int, emoji string) {
@@ -319,6 +355,7 @@ func (kb *KavyaBot) sendReaction(chatID int64, messageID int, emoji string) {
 }
 
 func (kb *KavyaBot) Close() error {
+	_ = kb.gamesStore.Close()
 	return kb.store.Close()
 }
 
