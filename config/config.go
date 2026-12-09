@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -17,8 +18,16 @@ type Config struct {
 	ElevenLabsVoiceID string
 	MongoURI          string
 
-	// Persona settings (sensibly defaulted in code)
+	// Persona settings
+	// BotName: leave blank in .env to have the bot auto-detect its own
+	// display name from Telegram (whatever you set it to in @BotFather) —
+	// set it explicitly here only if you want the persona to use a
+	// different name than the bot's actual Telegram display name.
 	BotName string
+
+	// Owner / community info (used in credits, admin-only commands, etc.)
+	OwnerID     int64
+	ChannelLink string
 
 	// AI models (sensibly defaulted in code)
 	GroqModel       string
@@ -48,11 +57,19 @@ func LoadConfig() *Config {
 	}
 	mongoURI := os.Getenv("MONGO_URI")
 
-	// Allow setting BOT_NAME if desired, default is Kavya
+	// BOT_NAME left blank on purpose by default — bot.go fills this in
+	// automatically from the bot's real Telegram display name at startup.
 	botName := os.Getenv("BOT_NAME")
-	if botName == "" {
-		botName = "Kavya"
+
+	var ownerID int64
+	if v := os.Getenv("OWNER_ID"); v != "" {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+			ownerID = parsed
+		} else {
+			log.Printf("Warning: OWNER_ID %q is not a valid number, ignoring", v)
+		}
 	}
+	channelLink := strings.TrimSpace(os.Getenv("CHANNEL_LINK"))
 
 	groqModel := os.Getenv("GROQ_MODEL")
 	if groqModel == "" {
@@ -72,6 +89,8 @@ func LoadConfig() *Config {
 		ElevenLabsVoiceID: elevenVoice,
 		MongoURI:          strings.TrimSpace(mongoURI),
 		BotName:           botName,
+		OwnerID:           ownerID,
+		ChannelLink:       channelLink,
 		GroqModel:         groqModel,
 		GroqVisionModel:   groqVisionModel,
 		BurstDelaySec:     2.2,
