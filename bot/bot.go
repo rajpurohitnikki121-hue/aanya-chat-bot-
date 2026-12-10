@@ -123,6 +123,14 @@ var welcomeLines = []string{
 	"%s wlcm wlcm 🎉",
 	"%s mere gc me wlcm h apka 🌸",
 	"huiii %s sawagat h 👀",
+	"wlcm wlcm %s 🌸 kaise ho",
+	"%s aagye aap wlcm h ✨",
+	"huui %s wlcm khana khai? 👀",
+	"%s wlcm gc me msttt raho 🦋",
+	"arre %s aao aao sawagat h 🌺",
+	"%s wlcm ji ab bhagna mat 😭",
+	"hey %s wlcm intro do jldi 👀",
+	"%s sawagat h apka, mst mst raho ✨",
 }
 
 func (kb *KavyaBot) registerHandlers() {
@@ -290,10 +298,10 @@ func (kb *KavyaBot) registerHandlers() {
 // rough patch doesn't look like the bot repeating one dead line over and over.
 var fallbackLines = []string{
 	"ek sec ruk, mera dimag hang hogya 😭",
-	"arre yrr signal udd gya mera, bol fir se?",
-	"wait wait net lag raha hai mera, ek min",
-	"uff abhi thoda lag hora hai sb, hold on",
-	"mera brain buffer kar raha hai rn, 2 min do",
+	"arre yrr signal udd gya mera bol fir se?",
+	"wait wait net lag raha hai mera ek min",
+	"uff abhi thoda lag hora hai sb hold on",
+	"mera brain buffer kar raha hai rn 2 min do",
 }
 
 func randomFallbackLine() string {
