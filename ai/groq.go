@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 )
 
-const groqCompletionsURL = "https://api.groq.com/openai/v1/chat/completions"
+const (
+	groqCompletionsURL   = "https://api.groq.com/openai/v1/chat/completions"
+	geminiCompletionsURL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+)
 
 type Message struct {
 	Role    string `json:"role"`
@@ -41,6 +45,59 @@ type GroqClient struct {
 	model       string
 	visionModel string
 	httpClient  *http.Client
+	geminiKey   string
+	geminiModel string
+}
+
+// SetGeminiFallback is used for text replies when Groq fails or hits its limit.
+func (g *GroqClient) SetGeminiFallback(key, model string) {
+	g.geminiKey = key
+	g.geminiModel = model
+}
+
+func (g *GroqClient) geminiReply(ctx context.Context, messages []Message) (string, error) {
+	msgs := append([]Message{}, messages...)
+	msgs[0].Content += "\n\nNo tools are available now. Answer with only the short reply text."
+
+	body, err := json.Marshal(map[string]interface{}{"model": g.geminiModel, "messages": msgs})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", geminiCompletionsURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+g.geminiKey)
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("gemini API error (%d): %s", resp.StatusCode, string(respBytes))
+	}
+
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return "", err
+	}
+	if len(out.Choices) == 0 {
+		return "", fmt.Errorf("no choices returned by gemini")
+	}
+	return out.Choices[0].Message.Content, nil
 }
 
 func NewGroqClient(apiKey, model, visionModel string) *GroqClient {
@@ -176,11 +233,24 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 	}
 
 	respBytes, status, err := g.doWithRetry(ctx, bodyBytes)
-	if err != nil {
-		return nil, err
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("groq API error (%d): %s", status, string(respBytes))
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("groq API error (%d): %s", status, string(respBytes))
+	if err != nil {
+		if g.geminiKey == "" {
+			return nil, err
+		}
+		log.Printf("Groq failed, trying Gemini: %v", err)
+		text, gemErr := g.geminiReply(ctx, messages)
+		if gemErr != nil {
+			return nil, fmt.Errorf("%v; fallback: %w", err, gemErr)
+		}
+		return &ResponseFormatArgs{
+			ReplyText:       SanitizeText(text),
+			ReactionEmoji:   "no_reaction",
+			StickerCategory: "no_sticker",
+			SendVoiceNote:   "no_voice",
+		}, nil
 	}
 
 	var groqResp struct {
