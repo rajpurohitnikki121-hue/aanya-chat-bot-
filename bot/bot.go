@@ -93,8 +93,10 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 	kb.teleBot.Use(kb.groupGuard) // must come before the handlers
 	kb.loadUsers()
 	kb.teleBot.Use(kb.trackUser)
+	kb.teleBot.Use(kb.afkGuard)
 	kb.registerHandlers()
 	kb.registerUserCommands()
+	kb.registerFun()
 	kb.registerGroupFeatures()
 	games.RegisterTruthOrDare(kb.teleBot, kb.gamesStore)
 	games.RegisterQuiz(kb.teleBot, kb.gamesStore)
@@ -120,7 +122,19 @@ func (kb *KavyaBot) addressed(c tele.Context) bool {
 		return true
 	}
 	name := strings.Fields(strings.ToLower(kb.cfg.BotName))
-	return len(name) > 0 && strings.Contains(text, name[0])
+	if len(name) > 0 && strings.Contains(text, name[0]) {
+		return true
+	}
+	// plain group messages: not a reply and nobody tagged
+	if msg.ReplyTo != nil || strings.Contains(text, "@") || strings.HasPrefix(msg.Text, "/") {
+		return false
+	}
+	for _, e := range msg.Entities {
+		if e.Type == tele.EntityTMention {
+			return false
+		}
+	}
+	return msg.Text != "" || msg.Sticker != nil
 }
 
 var welcomeLines = []string{
@@ -207,14 +221,12 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		st := c.Message().Sticker
-		alt := "sticker"
-		if st != nil && st.Emoji != "" {
-			alt = st.Emoji
+		cats := []string{"love", "laughing", "playful", "cool", "blushing", "greeting"}
+		reply := &tele.Sticker{File: tele.File{FileID: stickers.GetStickerForCategory(cats[rand.Intn(len(cats))])}}
+		if reply.FileID == "" {
+			reply.File = c.Message().Sticker.File // send the same one back
 		}
-		desc := fmt.Sprintf("[user sent a sticker with emoji: %s]", alt)
-		kb.burst.AddMessage(c, desc)
-		return nil
+		return c.Reply(reply)
 	})
 
 	kb.teleBot.Handle(tele.OnPhoto, func(c tele.Context) error {
@@ -331,6 +343,15 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 
 	_ = kb.store.SaveMessage(chatID, "user", aggregatedText)
 
+	if greetings[plain(aggregatedText)] {
+		line := greetReplies[rand.Intn(len(greetReplies))]
+		_ = kb.store.SaveMessage(chatID, "assistant", line)
+		if err := c.Reply(line); err != nil {
+			log.Printf("Error sending greeting: %v", err)
+		}
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
@@ -347,75 +368,20 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 		return
 	}
 
-	if aiResp.ReactionEmoji != "" && aiResp.ReactionEmoji != "no_reaction" {
+	replyText := aiResp.ReplyText
+	if replyText == "" || replyText == "no_output" {
+		replyText = "hmm bolo na 👀"
+	}
+
+	_ = kb.store.SaveMessage(chatID, "assistant", replyText)
+	if err := c.Reply(replyText); err != nil {
+		log.Printf("Error sending text reply: %v", err)
+	}
+
+	// a reaction only now and then, and always along with the text
+	if aiResp.ReactionEmoji != "" && aiResp.ReactionEmoji != "no_reaction" && rand.Intn(5) == 0 {
 		go kb.sendReaction(chatID, msgID, aiResp.ReactionEmoji)
 	}
-
-	replyText := aiResp.ReplyText
-	hasText := replyText != "" && replyText != "no_output"
-
-	if hasText {
-		_ = kb.store.SaveMessage(chatID, "assistant", replyText)
-		_ = c.Notify(tele.Typing)
-		if err := c.Reply(replyText); err != nil {
-			log.Printf("Error sending text reply: %v", err)
-		}
-	}
-
-	if aiResp.StickerCategory != "" && aiResp.StickerCategory != "no_sticker" {
-		stickerID := stickers.GetStickerForCategory(aiResp.StickerCategory)
-		if stickerID != "" {
-			_ = c.Notify(tele.ChoosingSticker)
-			time.Sleep(1 * time.Second)
-			st := &tele.Sticker{File: tele.File{FileID: stickerID}}
-			if err := c.Reply(st); err != nil {
-				log.Printf("Error sending sticker reply: %v", err)
-			}
-		}
-	}
-
-	if aiResp.SendVoiceNote != "" && aiResp.SendVoiceNote != "no_voice" {
-		_ = kb.store.SaveMessage(chatID, "assistant", "[Voice Note]: "+aiResp.SendVoiceNote)
-
-		ttsSuccess := false
-		if kb.cfg.ElevenLabsAPIKey != "" {
-			_ = c.Notify(tele.RecordingAudio)
-			time.Sleep(2 * time.Second)
-			audioBytes, err := ai.GenerateElevenLabsTTS(ctx, kb.cfg.ElevenLabsAPIKey, kb.cfg.ElevenLabsVoiceID, aiResp.SendVoiceNote)
-			if err == nil {
-				voice := &tele.Voice{File: tele.FromReader(bytes.NewReader(audioBytes))}
-				if err := c.Reply(voice); err == nil {
-					ttsSuccess = true
-				} else {
-					log.Printf("Error sending voice note: %v", err)
-				}
-			} else {
-				log.Printf("ElevenLabs TTS error: %v", err)
-			}
-		} else if kb.cfg.GeminiAPIKey != "" {
-			_ = c.Notify(tele.RecordingAudio)
-			time.Sleep(2 * time.Second)
-			audioBytes, err := ai.GenerateTTS(ctx, kb.cfg.GeminiAPIKey, aiResp.SendVoiceNote)
-			if err == nil {
-				voice := &tele.Voice{File: tele.FromReader(bytes.NewReader(audioBytes))}
-				if err := c.Reply(voice); err == nil {
-					ttsSuccess = true
-				} else {
-					log.Printf("Error sending voice note: %v", err)
-				}
-			} else {
-				log.Printf("Gemini TTS error: %v", err)
-			}
-		} else {
-			log.Printf("No API key configured for TTS")
-		}
-
-		if !ttsSuccess {
-			// Fallback: send as text if audio generation or sending failed
-			_ = c.Reply("*(Voice Note Failed)*\n" + aiResp.SendVoiceNote)
-		}
-	}
-
 }
 
 func (kb *KavyaBot) sendReaction(chatID int64, messageID int, emoji string) {
