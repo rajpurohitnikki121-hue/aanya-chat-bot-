@@ -22,8 +22,18 @@ func SanitizeText(text string) string {
 	text = spaceRegex.ReplaceAllString(text, " ")
 	text = strings.TrimSpace(text)
 
-	// Remove trailing period if present (Gen Z doesn't end texts with a formal period)
-	text = strings.TrimSuffix(text, ".")
+	// Remove dots and commas at the end of every word. Links and numbers
+	// like 2.5 stay as they are.
+	words := strings.Fields(text)
+	out := words[:0]
+	for _, w := range words {
+		if !strings.Contains(w, "://") {
+			w = strings.TrimRight(w, ".,")
+		}
+		if w != "" {
+			out = append(out, w)
+		}
+	}
 
-	return text
+	return strings.Join(out, " ")
 }
