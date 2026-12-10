@@ -13,18 +13,18 @@ import (
 )
 
 var coupleNotes = []string{
-	"tum saath ho to chai bhi mithi lgti h ☕",
-	"ladai roz hogi par block koi nhi krega 😌",
-	"ek rutha to dusra momos leke aayega 🥟",
-	"do pagal or ek hi charger 🔌",
-	"nazar na lage is jodi ko 🧿",
-	"msg ka reply late aaya to khair nhi 👀",
-	"dosti ho ya pyar masti full h ✨",
-	"aaj ki sbse cute jodi yhi h 🦋",
-	"ek bole kkrh dusra bole tujhe yaad 😭",
-	"gc walo party to bnti h 🎉",
-	"dono ki wifi aaj connect ho gyi 📶",
-	"ek khana bnaye dusra bs khaye 🍛",
+	"even chai tastes sweeter when you're together ☕",
+	"daily fights guaranteed, blocking each other never 😌",
+	"if one gets mad, the other brings momos 🥟",
+	"two chaos heads and just one charger 🔌",
+	"may no evil eye touch this pair 🧿",
+	"late replies mean big trouble 👀",
+	"friendship or love, the vibe is unmatched ✨",
+	"today's cutest pair right here 🦋",
+	"one asks 'wyd' and the other says 'missing you' 😭",
+	"group chat deserves a party for this 🎉",
+	"both of their Wi-Fi connected today 📶",
+	"one cooks, the other just eats 🍛",
 }
 
 type couple struct {
@@ -54,20 +54,20 @@ func howLong(d time.Duration) string {
 	m := int(d.Minutes())
 	switch {
 	case m < 1:
-		return "abhi abhi"
+		return "just now"
 	case m < 60:
 		return fmt.Sprintf("%d min", m)
 	case m < 1440:
-		return fmt.Sprintf("%d ghante %d min", m/60, m%60)
+		return fmt.Sprintf("%d hr %d min", m/60, m%60)
 	}
-	return fmt.Sprintf("%d din %d ghante", m/1440, m%1440/60)
+	return fmt.Sprintf("%d days %d hr", m/1440, m%1440/60)
 }
 
 func (a *afkInfo) details() string {
-	text := fmt.Sprintf("reason: %s\nkabse: %s (%s se)",
+	text := fmt.Sprintf("reason: %s\nsince: %s (%s ago)",
 		html.EscapeString(a.reason), a.since.In(ist).Format("02 Jan 03:04 PM"), howLong(time.Since(a.since)))
 	if !a.until.IsZero() {
-		text += "\nkab tak: " + a.until.In(ist).Format("02 Jan 03:04 PM")
+		text += "\nuntil: " + a.until.In(ist).Format("02 Jan 03:04 PM")
 	}
 	return text
 }
@@ -83,7 +83,7 @@ func (kb *KavyaBot) say(m *tele.Message, text string) {
 	}
 }
 
-// afkGuard welcomes back people who were off and tells others when someone is off.
+// afkGuard welcomes back people who were away and notifies others when someone is away.
 func (kb *KavyaBot) afkGuard(next tele.HandlerFunc) tele.HandlerFunc {
 	return func(c tele.Context) error {
 		m := c.Message()
@@ -96,10 +96,10 @@ func (kb *KavyaBot) afkGuard(next tele.HandlerFunc) tele.HandlerFunc {
 		if a, ok := afkByID[m.Sender.ID]; ok && !isAfkCommand(m.Text) {
 			delete(afkByID, m.Sender.ID)
 			delete(afkName, strings.ToLower(m.Sender.Username))
-			out = append(out, fmt.Sprintf("%s wapas aagye ✨ %s off the", mention(m.Sender.ID, a.name), howLong(time.Since(a.since))))
+			out = append(out, fmt.Sprintf("%s is back ✨ was away for %s", mention(m.Sender.ID, a.name), howLong(time.Since(a.since))))
 		}
 
-		// who is this message replying to or tagging?
+		// who is this message replying to or mentioning?
 		ids := map[int64]bool{}
 		if m.ReplyTo != nil && m.ReplyTo.Sender != nil {
 			ids[m.ReplyTo.Sender.ID] = true
@@ -118,7 +118,7 @@ func (kb *KavyaBot) afkGuard(next tele.HandlerFunc) tele.HandlerFunc {
 		}
 		for id := range ids {
 			if a, ok := afkByID[id]; ok && id != m.Sender.ID {
-				out = append(out, mention(id, a.name)+" is off\n"+a.details())
+				out = append(out, mention(id, a.name)+" is away\n"+a.details())
 			}
 		}
 		funMu.Unlock()
@@ -147,7 +147,7 @@ func (kb *KavyaBot) registerFun() {
 			a.reason = string(r[:100])
 		}
 		if a.reason == "" {
-			a.reason = "btaya nhi"
+			a.reason = "not specified"
 		}
 
 		funMu.Lock()
@@ -155,7 +155,7 @@ func (kb *KavyaBot) registerFun() {
 		if u.Username != "" {
 			afkName[strings.ToLower(u.Username)] = u.ID
 		}
-		text := mention(u.ID, a.name) + " ab off h 😴\n" + a.details()
+		text := mention(u.ID, a.name) + " is now away 😴\n" + a.details()
 		funMu.Unlock()
 
 		return c.Reply(text, tele.ModeHTML)
@@ -165,14 +165,14 @@ func (kb *KavyaBot) registerFun() {
 	kb.teleBot.Handle("/couple", func(c tele.Context) error {
 		chat := c.Chat()
 		if !isGroup(chat) {
-			return c.Send("ye command gc me chalegi")
+			return c.Send("this command only works in groups")
 		}
 		today := time.Now().In(ist).Format("2006-01-02")
 
 		funMu.Lock()
 		defer funMu.Unlock()
 		if old, ok := couples[chat.ID]; ok && old.day == today {
-			return c.Reply("aaj ki jodi chun li gyi h 👀\n\n"+old.text, tele.ModeHTML)
+			return c.Reply("today's couple is already picked 👀\n\n"+old.text, tele.ModeHTML)
 		}
 
 		var people []string
@@ -183,11 +183,11 @@ func (kb *KavyaBot) registerFun() {
 		groupMu.Unlock()
 
 		if len(people) < 2 {
-			return c.Reply("pehle 2 log to bat kro gc me 😭")
+			return c.Reply("at least 2 people need to chat in the group first 😭")
 		}
 		rand.Shuffle(len(people), func(i, j int) { people[i], people[j] = people[j], people[i] })
 
-		text := fmt.Sprintf("💞 aaj ki jodi\n\n%s ❤️ %s\n\n<i>%s</i>",
+		text := fmt.Sprintf("💞 couple of the day\n\n%s ❤️ %s\n\n<i>%s</i>",
 			people[0], people[1], coupleNotes[rand.Intn(len(coupleNotes))])
 		couples[chat.ID] = couple{day: today, text: text}
 		return c.Send(text, tele.ModeHTML)
