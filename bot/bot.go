@@ -90,7 +90,9 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 	}
 
 	kb.burst = NewBurstManager(cfg.BurstDelaySec, kb.handleAggregatedMessage)
+	kb.teleBot.Use(kb.groupGuard) // must come before the handlers
 	kb.registerHandlers()
+	kb.registerGroupFeatures()
 	games.RegisterTruthOrDare(kb.teleBot, kb.gamesStore)
 	games.RegisterQuiz(kb.teleBot, kb.gamesStore)
 	games.RegisterTicTacToe(kb.teleBot, kb.gamesStore)
