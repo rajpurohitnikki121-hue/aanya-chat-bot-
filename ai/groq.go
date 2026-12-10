@@ -192,7 +192,7 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 				"properties": map[string]interface{}{
 					"reply_text": map[string]interface{}{
 						"type":        "string",
-						"description": "Short 1-line conversational text, 2-14 words, or 'no_output' if staying silent.",
+						"description": "Short 1-line conversational text, 2-14 words. Always required, never empty or 'no_output'.",
 					},
 					"reaction_emoji": map[string]interface{}{
 						"type":        "string",
@@ -200,11 +200,11 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 					},
 					"sticker_category": map[string]interface{}{
 						"type":        "string",
-						"description": "One of [love, laughing, sassy, cool, blushing, neutral, angry, thinking, confused, crying, sad, celebrate, shocked, agreement, greeting, dismiss, playful, secret, sleepy, no_sticker]. CRITICAL: Select 'no_sticker' 80% of the time. If you select a sticker, set reply_text to 'no_output'.",
+						"description": "One of [love, laughing, sassy, cool, blushing, neutral, angry, thinking, confused, crying, sad, celebrate, shocked, agreement, greeting, dismiss, playful, secret, sleepy, no_sticker]. Always select 'no_sticker'.",
 					},
 					"send_voice_note": map[string]interface{}{
 						"type":        "string",
-						"description": "If sending a voice note, write the exact text. Use non-verbal vocalizations (laughs, sighs, hesitations, etc) for emotion. Otherwise 'no_voice'. CRITICAL: If you use this, you MUST set reply_text to 'no_output'.",
+						"description": "Always 'no_voice'.",
 					},
 				},
 				"required": []string{"reply_text", "reaction_emoji", "sticker_category", "send_voice_note"},
