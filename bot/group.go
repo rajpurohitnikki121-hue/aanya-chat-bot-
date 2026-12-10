@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	greetWait  = 5 * time.Second  // reply to a "hy" nobody answered
 	deadAfter  = 3 * time.Hour    // group counts as dead after this
 	maxTags    = 5
 	floodCount = 6
@@ -28,8 +27,6 @@ type groupState struct {
 	revived bool
 	active  bool // dead-chat tagging, off until an admin turns it on
 	protect bool // link and flood protection, off until an admin turns it on
-	greet   *time.Timer
-	greetBy int64
 	recent  map[int64][]time.Time
 }
 
@@ -42,7 +39,7 @@ var (
 // written without repeated letters, see plain()
 var greetings = map[string]bool{
 	"hi": true, "hy": true, "hey": true, "helo": true, "hlo": true,
-	"koi h": true, "koi hai": true,
+	"koi h": true, "koi hai": true, "wasup": true, "sup": true,
 }
 
 // plain turns "Hyyy 👋!!" into "hy": letters only, repeats removed.
@@ -61,15 +58,15 @@ func plain(text string) string {
 }
 
 var greetReplies = []string{
-	"huii hello 👀 kaise ho",
-	"hy hy me hu na ✨",
-	"hellooo kkrh",
-	"arre koi nhi bola to me bol deti hu 😌 kaise ho",
+	"suiiii kaise ho🤧",
+	"huiii huiii  ✨",
+	"hemlooo kkrh🥀",
+	"arre aao aao kaise ho😭",
 }
 
 var reviveLines = []string{
 	"kaha gayab ho sb 👀",
-	"gc itna shant kyo h yrr 😭",
+	"gc itna shant kyo h bhaye 😭",
 	"aao aao bate kro ✨",
 	"koi truth or dare khelega? /truthdare",
 	"quiz khele? /quiz 👀",
@@ -126,12 +123,6 @@ func (kb *KavyaBot) groupGuard(next tele.HandlerFunc) tele.HandlerFunc {
 		g.lastMsg = now
 		g.revived = false
 
-		// someone else spoke, so the greeting got company
-		if g.greet != nil && g.greetBy != uid {
-			g.greet.Stop()
-			g.greet = nil
-		}
-
 		times := []time.Time{now}
 		for _, t := range g.recent[uid] {
 			if now.Sub(t) < floodSpan {
@@ -149,27 +140,12 @@ func (kb *KavyaBot) groupGuard(next tele.HandlerFunc) tele.HandlerFunc {
 				log.Printf("Protection delete failed (is the bot admin?): %v", err)
 			}
 			if !flood {
-				return c.Send("link allowed nhi h yha 🙅")
+				return c.Send("link mt dalo varna hath Kat dugi u ke 🙅")
 			}
 			if warn {
-				return c.Send("itna spam nhi kro 😭")
+				return c.Send("itna spam noiii kro 😭")
 			}
 			return nil
-		}
-
-		if m.ReplyTo == nil && greetings[plain(m.Text)] {
-			groupMu.Lock()
-			if g.greet != nil {
-				g.greet.Stop()
-			}
-			g.greetBy = uid
-			g.greet = time.AfterFunc(greetWait, func() {
-				line := greetReplies[rand.Intn(len(greetReplies))]
-				if _, err := kb.teleBot.Reply(m, line); err != nil {
-					log.Printf("Greeting reply failed: %v", err)
-				}
-			})
-			groupMu.Unlock()
 		}
 
 		return next(c)
