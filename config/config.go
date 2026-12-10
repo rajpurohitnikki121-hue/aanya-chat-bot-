@@ -100,8 +100,8 @@ func LoadConfig() *Config {
 		GroqModel:         groqModel,
 		GroqVisionModel:   groqVisionModel,
 		GeminiModel:       geminiModel,
-		BurstDelaySec:     2.2,
-		TypingDelaySec:    1.8,
+		BurstDelaySec:     1.0,
+		TypingDelaySec:    0.4,
 		HistoryLimit:      8,
 		SQLitePath:        "data/kavya.db",
 	}
