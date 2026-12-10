@@ -91,7 +91,10 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 
 	kb.burst = NewBurstManager(cfg.BurstDelaySec, kb.handleAggregatedMessage)
 	kb.teleBot.Use(kb.groupGuard) // must come before the handlers
+	kb.loadUsers()
+	kb.teleBot.Use(kb.trackUser)
 	kb.registerHandlers()
+	kb.registerUserCommands()
 	kb.registerGroupFeatures()
 	games.RegisterTruthOrDare(kb.teleBot, kb.gamesStore)
 	games.RegisterQuiz(kb.teleBot, kb.gamesStore)
@@ -147,6 +150,7 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle("/start", func(c tele.Context) error {
+		go kb.logStart(c)
 		_ = c.Notify(tele.Typing)
 		time.Sleep(1 * time.Second)
 		userName := c.Sender().FirstName
@@ -330,7 +334,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	systemPrompt := ai.BuildSystemPrompt(kb.cfg.BotName, userName)
+	systemPrompt := ai.BuildSystemPrompt(kb.cfg.BotName, userName) + userNote(c.Sender().ID)
 	chatHist, err := kb.store.GetHistory(chatID, kb.cfg.HistoryLimit)
 	if err != nil {
 		log.Printf("Error retrieving chat history: %v", err)
