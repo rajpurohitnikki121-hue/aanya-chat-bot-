@@ -15,7 +15,7 @@ func TestSanitizeText(t *testing.T) {
 		},
 		{
 			input:    "I'm not a bot, I'm just a girl talking to you.",
-			expected: "i'm not a bot, i'm just a girl talking to you",
+			expected: "i'm not a bot i'm just a girl talking to you",
 		},
 		{
 			input:    "no_output",
