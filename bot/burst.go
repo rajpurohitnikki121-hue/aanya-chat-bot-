@@ -16,17 +16,23 @@ type BurstItem struct {
 	Timer    *time.Timer
 }
 
+// burstKey keeps each person's messages separate, so the reply tags the right one.
+type burstKey struct {
+	chatID int64
+	userID int64
+}
+
 type BurstManager struct {
 	mu         sync.Mutex
 	delay      time.Duration
-	pending    map[int64]*BurstItem
+	pending    map[burstKey]*BurstItem
 	onComplete BurstCallback
 }
 
 func NewBurstManager(delaySec float64, onComplete BurstCallback) *BurstManager {
 	return &BurstManager{
 		delay:      time.Duration(delaySec * float64(time.Second)),
-		pending:    make(map[int64]*BurstItem),
+		pending:    make(map[burstKey]*BurstItem),
 		onComplete: onComplete,
 	}
 }
@@ -35,8 +41,8 @@ func (b *BurstManager) AddMessage(c tele.Context, text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	chatID := c.Chat().ID
-	item, exists := b.pending[chatID]
+	key := burstKey{chatID: c.Chat().ID, userID: c.Sender().ID}
+	item, exists := b.pending[key]
 
 	if !exists {
 		item = &BurstItem{
@@ -44,27 +50,27 @@ func (b *BurstManager) AddMessage(c tele.Context, text string) {
 			Messages: []string{text},
 		}
 		item.Timer = time.AfterFunc(b.delay, func() {
-			b.flush(chatID)
+			b.flush(key)
 		})
-		b.pending[chatID] = item
+		b.pending[key] = item
 	} else {
 		item.Timer.Stop()
 		item.Messages = append(item.Messages, text)
 		item.Context = c // Update context to the latest message
 		item.Timer = time.AfterFunc(b.delay, func() {
-			b.flush(chatID)
+			b.flush(key)
 		})
 	}
 }
 
-func (b *BurstManager) flush(chatID int64) {
+func (b *BurstManager) flush(key burstKey) {
 	b.mu.Lock()
-	item, exists := b.pending[chatID]
+	item, exists := b.pending[key]
 	if !exists {
 		b.mu.Unlock()
 		return
 	}
-	delete(b.pending, chatID)
+	delete(b.pending, key)
 	b.mu.Unlock()
 
 	combined := strings.Join(item.Messages, "\n")
