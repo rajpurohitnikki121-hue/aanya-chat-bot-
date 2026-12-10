@@ -52,6 +52,74 @@ func NewGroqClient(apiKey, model, visionModel string) *GroqClient {
 	}
 }
 
+// doWithRetry posts the request body to Groq, retrying once or twice on a 429
+// rate-limit response. Groq's 429 body/headers say how long to wait; without
+// this, a single rate-limited moment (common on the free/on_demand tier) used
+// to surface immediately to the user as a broken, off-topic "mood off" reply.
+func (g *GroqClient) doWithRetry(ctx context.Context, bodyBytes []byte) ([]byte, int, error) {
+	const maxAttempts = 3
+	var lastBody []byte
+	var lastStatus int
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, 0, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+g.apiKey)
+
+		resp, err := g.httpClient.Do(req)
+		if err != nil {
+			return nil, 0, fmt.Errorf("execute request: %w", err)
+		}
+		respBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, 0, fmt.Errorf("read response body: %w", readErr)
+		}
+
+		lastBody, lastStatus = respBytes, resp.StatusCode
+
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return respBytes, resp.StatusCode, nil
+		}
+
+		if attempt == maxAttempts-1 {
+			break
+		}
+
+		wait := retryWait(resp.Header.Get("Retry-After"), attempt)
+		select {
+		case <-ctx.Done():
+			return lastBody, lastStatus, nil
+		case <-time.After(wait):
+		}
+	}
+
+	return lastBody, lastStatus, nil
+}
+
+// retryWait figures out how long to back off before retrying a 429. It
+// prefers the server's own Retry-After header (Groq sends one), falling back
+// to a short exponential backoff, and never waits more than 5s so a rate
+// limit still fails fast rather than leaving the user hanging mid-chat.
+func retryWait(retryAfter string, attempt int) time.Duration {
+	if retryAfter != "" {
+		if secs, err := time.ParseDuration(retryAfter + "s"); err == nil && secs > 0 {
+			if secs > 5*time.Second {
+				return 5 * time.Second
+			}
+			return secs
+		}
+	}
+	wait := time.Duration(800*(attempt+1)) * time.Millisecond
+	if wait > 5*time.Second {
+		wait = 5 * time.Second
+	}
+	return wait
+}
+
 func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, history []Message) (*ResponseFormatArgs, error) {
 	messages := make([]Message, 0, len(history)+1)
 	messages = append(messages, Message{Role: "system", Content: systemPrompt})
@@ -93,8 +161,13 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 		"tools":       []interface{}{toolSchema},
 		"tool_choice": map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "format_response"}},
 		"temperature": 0.65,
-		"max_tokens":  512,
-		"top_p":       1.0,
+		// Replies are 2-14 words plus a few short tool fields, so 160 tokens is
+		// plenty of headroom. Keeping this small matters: Groq's free/on_demand
+		// tier rate-limits on tokens-per-minute (OTPM), and the "requested"
+		// tokens counted against that limit scale with max_tokens, not just
+		// what's actually used. A smaller budget here means fewer 429s.
+		"max_tokens": 160,
+		"top_p":      1.0,
 	}
 
 	bodyBytes, err := json.Marshal(payload)
@@ -102,26 +175,12 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes))
+	respBytes, status, err := g.doWithRetry(ctx, bodyBytes)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+g.apiKey)
-
-	resp, err := g.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("execute request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("groq API error (%d): %s", resp.StatusCode, string(respBytes))
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("groq API error (%d): %s", status, string(respBytes))
 	}
 
 	var groqResp struct {
