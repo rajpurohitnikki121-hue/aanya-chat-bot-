@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
 	"time"
 
@@ -222,6 +223,21 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 }
 
+// fallbackLines are shown only when the AI call itself fails (network error,
+// or a Groq rate limit that survived the retries in ai/groq.go). Varied so a
+// rough patch doesn't look like the bot repeating one dead line over and over.
+var fallbackLines = []string{
+	"ek sec ruk, mera dimag hang hogya 😭",
+	"arre yrr signal udd gya mera, bol fir se?",
+	"wait wait net lag raha hai mera, ek min",
+	"uff abhi thoda lag hora hai sb, hold on",
+	"mera brain buffer kar raha hai rn, 2 min do",
+}
+
+func randomFallbackLine() string {
+	return fallbackLines[rand.Intn(len(fallbackLines))]
+}
+
 func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText string) {
 	chatID := c.Chat().ID
 	msgID := c.Message().ID
@@ -251,7 +267,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 	aiResp, err := kb.aiClient.GenerateResponse(ctx, systemPrompt, chatHist)
 	if err != nil {
 		log.Printf("AI error for chat %d: %v", chatID, err)
-		_ = c.Send("mera mood thoda off hai abhi")
+		_ = c.Send(randomFallbackLine())
 		return
 	}
 
