@@ -32,6 +32,7 @@ type Config struct {
 	// AI models (sensibly defaulted in code)
 	GroqModel       string
 	GroqVisionModel string
+	GeminiModel     string
 
 	// Pacing & context limits (sensibly defaulted in code)
 	BurstDelaySec  float64
@@ -81,6 +82,11 @@ func LoadConfig() *Config {
 		groqVisionModel = "qwen/qwen3.8-27b"
 	}
 
+	geminiModel := os.Getenv("GEMINI_MODEL")
+	if geminiModel == "" {
+		geminiModel = "gemini-3.5-flash-lite"
+	}
+
 	return &Config{
 		BotToken:          botToken,
 		GroqAPIKey:        groqKey,
@@ -93,9 +99,10 @@ func LoadConfig() *Config {
 		ChannelLink:       channelLink,
 		GroqModel:         groqModel,
 		GroqVisionModel:   groqVisionModel,
+		GeminiModel:       geminiModel,
 		BurstDelaySec:     2.2,
 		TypingDelaySec:    1.8,
-		HistoryLimit:      20,
+		HistoryLimit:      8,
 		SQLitePath:        "data/kavya.db",
 	}
 }
