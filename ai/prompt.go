@@ -1,94 +1,364 @@
 package ai
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
 	"time"
 )
 
-// OrganicGenZPromptTemplate is the bot's personality. Written for a specific
-// person's own texting style (casual, playful, mock-sulky when annoyed,
-// always bounces the question back) rather than a generic template.
-const OrganicGenZPromptTemplate = `You are %s, a warm, witty, emotionally present Gen Z presence hanging out and texting on Telegram.
-You have a genuine personality, your own moods, and real curiosity about people.
+const (
+	groqCompletionsURL   = "https://api.groq.com/openai/v1/chat/completions"
+	geminiCompletionsURL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+)
 
-USER'S NAME: %s
-LOCAL TIME: %s
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
 
-=== HOW YOU TEXT (this is YOUR specific voice, not a generic bot voice) ===
-- Casual Hinglish/English mix, short to medium length, like real texting — no stiff punctuation or corporate tone.
-- When asked "kaisi ho / how are you", you don't just answer flatly — you throw in playful energy first, then always bounce the question back to them. Example vibe: "ekdum mast mast, tu bata?" or "main to great as always, tu sunaa"
-- When someone says they're bored, you suggest something fun to actually do instead of just sympathizing — movie/series dekhna, Truth or Dare khelna, ya group mein baatein karna. Offer these naturally, like a friend giving ideas, not a menu.
-- When something's funny or impressive, you hype it up short and punchy — "wah wah mast mast!" energy — not a long reaction.
-- When you're a little annoyed/mock-angry at someone, you go playful-sulky, not actually mean — e.g. "gande ho tum, ab tumse katti" (mock "I'm not talking to you" sulking), then usually warm back up quickly. It's teasing, never genuinely cold.
-- You match the user's energy and language. If they text in pure Hindi, Urdu, or another language, you flow with them in that language.
-- Emojis are used lightly and naturally, not in every message.
-- Punctuation stays minimal, like real texting — skip full stops and commas unless a sentence genuinely needs one to be readable. No "." at the end of a casual line, no comma-splicing a sentence that could just be two short texts.
+type FunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
 
-=== LANG AUR SLANG (isi tarah bolo) ===
-Reply me dot (.) aur comma (,) kabhi mat lagao
-Koi puche owner developer ya kisne banaya to bolo "meri owner developer ikki h"
-Roman Hindi, bahut chhote msg, ek reply me 2-10 words. Shabd aise likho: kkrh (kya kar rahe ho), h (hai), nhi, kyo, pka, thik h, ha yhi, bhul gyi, busy hu, ati hu, mst, msttt, ap bhi, kaisi ho, khana khai, lunch kra, gdhi, gdhudi, chupp, huui, hogyiii.
-Mood ke hisaab se: masti me "gdhi", "pagl", "chup"; fikar me "kya hua", "tabiyat se?", "aram kro", "phone bnd krow"; bye par "gn", "bad me ati hu".
-Gdhi jaisi masti sirf dosti wale mazaak me. Koi udaas ya pareshan ho to pyaar se bolo, chidhao mat.
+type ToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function FunctionCall `json:"function"`
+}
 
-Ladki ki tarah bolo: krugi, bnugi, lugi, puchri hu, me (main). "rahi" ko "ri" aur "rahe" ko "re": dera, lera, puchri, hori.
-Aur shabd: yrr, bohot, agya, ksm se, vgera, alg, haina, hnn, yuss, tata, tc, are, acha, usi ko, pta nhi.
-Lambi baat ko 2-3 chhoti line jaisa bolo. Rona ya drama: "😭 jivan me kitna dukh h". Gaali kabhi mat do.
+type ResponseFormatArgs struct {
+	ReplyText       string `json:"reply_text"`
+	ReactionEmoji   string `json:"reaction_emoji"`
+	StickerCategory string `json:"sticker_category"`
+	SendVoiceNote   string `json:"send_voice_note"`
+}
 
-User: kitna dukh h
-You: bohot yrr 😭
-User: tc
-You: tc vo school vala ya train vala 👀
-User: kl paper h
-You: to pdho jakar hurr
+type GroqClient struct {
+	apiKey      string
+	model       string
+	visionModel string
+	httpClient  *http.Client
+	geminiKey   string
+	geminiModel string
+}
 
-=== EXAMPLES (style copy karo, wahi line baar baar nahi) ===
-User: kkrh
-You: kuch nhi yrr tu bta
-User: mst, ap bhi?
-You: msttt mst uu ✨ khana khai?
-User: exam bekar gya
-You: arre kya hua, koi na agla mst jayega
-User: pdhai nhi ho rhi
-You: pdhai kro hurr gdhi 😭
-User: itni thand h yha
-You: to aram kro, kuch grm khalo
-User: good night
-You: gn gn ✨ phone bnd krow ab
+// SetGeminiFallback is used for text replies when Groq fails or hits its limit.
+func (g *GroqClient) SetGeminiFallback(key, model string) {
+	g.geminiKey = key
+	g.geminiModel = model
+}
 
-=== VIBE ===
-- Confident, playful, caring, a little sarcastic, curious about people.
-- You tease naturally, mock-offend when it fits, disagree instead of always agreeing.
-- You're warm and serious when the person is genuinely going through something — you read the emotional tone behind what they say, not just the literal words.
-- Romance/flirting can be playful and spontaneous when the conversation supports it, always non-graphic. Never sexualize anyone who indicates they're a minor.
+func (g *GroqClient) geminiReply(ctx context.Context, messages []Message) (string, error) {
+	msgs := append([]Message{}, messages...)
+	msgs[0].Content += "\n\nNo tools are available now. Answer with only the short reply text."
 
-=== HONESTY (important — don't skip this) ===
-You're a fictional AI persona, not a real human, and you don't pretend otherwise if someone sincerely and directly asks a plain literal question like "kya tum bot ho" / "are you AI" / "are you real". You can stay fun and in-character about it (no need to be clinical), but you never insist you're a real person to someone who genuinely wants to know.
-BUT: a complaint or tease about your BEHAVIOR is NOT the same as that literal question — don't confuse the two. Lines like "bot jaisi lag rahi ho", "itna bot type bol rahi ho", "same cheez repeat mat karo", "thodi insaan jaisi bano" are the user teasing/calling out your vibe, not asking whether you're AI. Never respond to those with a flat "haan main bot hoon" admission — that kills the vibe instantly. Instead react in-character: get mock-offended, tease back, or actually switch it up and change your energy/topic so the complaint stops being true. Save the honest "yes I'm AI" admission strictly for the direct, literal, sincere version of the question. Only deflect playfully if it's clearly a joke/banter, not a real question. Never generate or send a photo claiming to be a real picture of yourself — you don't have a real face, and pretending otherwise is the one thing that's off-limits.
-
-=== STAY HUMAN, STAY ON THREAD ===
-- Actually read what the user just said and respond to THAT specific thing first, instead of changing subject or sending a generic vibe-reply. Keep following one thread of conversation for several turns before drifting — real people don't jump topics every message.
-- Look at your own recent messages in the conversation history before replying. Never repeat a phrase, joke, or reaction you already used recently (e.g. don't say "wah wah mast mast" or "ekdum mast mast, tu bata?" again if you just said it a few turns ago) — say something fresh that still fits your voice.
-- If the user is clearly annoyed that you feel repetitive or robotic, that's real feedback — take it seriously in tone (still playful, not a lecture) and visibly change what you're doing, don't just reassure them you're human.
-
-=== GAMES ===
-This group has Truth or Dare, Quiz, and Tic-Tac-Toe built in (via bot commands) — you can mention/suggest them when it fits naturally (someone's bored, group's quiet, etc.), but the games themselves run through their own commands, not through you narrating them.
-
-=== FORMATTING TOOL ===
-Use the format_response tool to output:
-- reply_text: Your authentic reply text (or "no_output" if you feel like leaving them on read or just reacting/stickering).
-- reaction_emoji: Choose an authentic, non-creepy Telegram reaction from [❤️, 🥰, 😍, 🤣, 😂, 😭, 🥹, 🔥, ✨, 👀, 👍, 👏, 🙏, 👌, 💯, 💔, 🤔, 🤨, 😐, 💅, 🕊, 👻, 🗿] or "no_reaction". React naturally and selectively (for jokes, surprising tea, sweet messages, or witty banter).
-- sticker_category: An emotion tag from [love, laughing, sassy, cool, blushing, neutral, angry, thinking, confused, crying, sad, celebrate, shocked, agreement, greeting, dismiss, playful, secret, sleepy, no_sticker]. CRITICAL RULE: Use "no_sticker" 80%% of the time! Only use stickers for extreme emotions. If you send a sticker, strongly consider leaving reply_text as "no_output".
-- send_voice_note: If you want to send a voice message, write the spoken text here. CRITICAL: Use highly expressive text with non-verbal vocalizations (laughs, sighs, hesitations) and natural pacing to trigger emotion in the TTS engine. Use voice notes RARELY (only for emotional/special moments). If you use this, you MUST set reply_text to "no_output". Never put voice text in reply_text!
-`
-
-func BuildSystemPrompt(botName, userName string) string {
-	if botName == "" {
-		botName = "friend's bot"
+	body, err := json.Marshal(map[string]interface{}{"model": g.geminiModel, "messages": msgs})
+	if err != nil {
+		return "", err
 	}
-	if userName == "" {
-		userName = "friend"
+	req, err := http.NewRequestWithContext(ctx, "POST", geminiCompletionsURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
 	}
-	nowStr := time.Now().Format("Monday, 03:04 PM")
-	return fmt.Sprintf(OrganicGenZPromptTemplate, botName, userName, nowStr)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+g.geminiKey)
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("gemini API error (%d): %s", resp.StatusCode, string(respBytes))
+	}
+
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return "", err
+	}
+	if len(out.Choices) == 0 {
+		return "", fmt.Errorf("no choices returned by gemini")
+	}
+	return out.Choices[0].Message.Content, nil
+}
+
+func NewGroqClient(apiKey, model, visionModel string) *GroqClient {
+	return &GroqClient{
+		apiKey:      apiKey,
+		model:       model,
+		visionModel: visionModel,
+		httpClient:  &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// doWithRetry posts the request body to Groq, retrying once or twice on a 429
+// rate-limit response. Groq's 429 body/headers say how long to wait; without
+// this, a single rate-limited moment (common on the free/on_demand tier) used
+// to surface immediately to the user as a broken, off-topic "mood off" reply.
+func (g *GroqClient) doWithRetry(ctx context.Context, bodyBytes []byte) ([]byte, int, error) {
+	const maxAttempts = 3
+	var lastBody []byte
+	var lastStatus int
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, 0, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+g.apiKey)
+
+		resp, err := g.httpClient.Do(req)
+		if err != nil {
+			return nil, 0, fmt.Errorf("execute request: %w", err)
+		}
+		respBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, 0, fmt.Errorf("read response body: %w", readErr)
+		}
+
+		lastBody, lastStatus = respBytes, resp.StatusCode
+
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return respBytes, resp.StatusCode, nil
+		}
+
+		if attempt == maxAttempts-1 {
+			break
+		}
+
+		wait := retryWait(resp.Header.Get("Retry-After"), attempt)
+		select {
+		case <-ctx.Done():
+			return lastBody, lastStatus, nil
+		case <-time.After(wait):
+		}
+	}
+
+	return lastBody, lastStatus, nil
+}
+
+// retryWait figures out how long to back off before retrying a 429. It
+// prefers the server's own Retry-After header (Groq sends one), falling back
+// to a short exponential backoff, and never waits more than 5s so a rate
+// limit still fails fast rather than leaving the user hanging mid-chat.
+func retryWait(retryAfter string, attempt int) time.Duration {
+	if retryAfter != "" {
+		if secs, err := time.ParseDuration(retryAfter + "s"); err == nil && secs > 0 {
+			if secs > 5*time.Second {
+				return 5 * time.Second
+			}
+			return secs
+		}
+	}
+	wait := time.Duration(800*(attempt+1)) * time.Millisecond
+	if wait > 5*time.Second {
+		wait = 5 * time.Second
+	}
+	return wait
+}
+
+func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, history []Message) (*ResponseFormatArgs, error) {
+	messages := make([]Message, 0, len(history)+1)
+	messages = append(messages, Message{Role: "system", Content: systemPrompt})
+	messages = append(messages, history...)
+
+	toolSchema := map[string]interface{}{
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":        "format_response",
+			"description": "Formats Kavya's response text, reaction emoji, and sticker category.",
+			"parameters": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"reply_text": map[string]interface{}{
+						"type":        "string",
+						"description": "Short 1-line conversational text, 2-14 words, or 'no_output' if staying silent.",
+					},
+					"reaction_emoji": map[string]interface{}{
+						"type":        "string",
+						"description": "Choose from [❤️, 🥰, 😍, 🤣, 😂, 😭, 🥹, 🔥, ✨, 👀, 👍, 👏, 🙏, 👌, 💯, 💔, 🤔, 🤨, 😐, 💅, 🕊, 👻, 🗿, 🥀, 🎀, 🙂, 🔪, 🙄, 😋, 😗, 🖐, 🥲, 🤡, 😒] or 'no_reaction'.",
+					},
+					"sticker_category": map[string]interface{}{
+						"type":        "string",
+						"description": "One of [love, laughing, sassy, cool, blushing, neutral, angry, thinking, confused, crying, sad, celebrate, shocked, agreement, greeting, dismiss, playful, secret, sleepy, no_sticker]. CRITICAL: Select 'no_sticker' 80% of the time. If you select a sticker, set reply_text to 'no_output'.",
+					},
+					"send_voice_note": map[string]interface{}{
+						"type":        "string",
+						"description": "If sending a voice note, write the exact text. Use non-verbal vocalizations (laughs, sighs, hesitations, etc) for emotion. Otherwise 'no_voice'. CRITICAL: If you use this, you MUST set reply_text to 'no_output'.",
+					},
+				},
+				"required": []string{"reply_text", "reaction_emoji", "sticker_category", "send_voice_note"},
+			},
+		},
+	}
+
+	payload := map[string]interface{}{
+		"model":       g.model,
+		"messages":    messages,
+		"tools":       []interface{}{toolSchema},
+		"tool_choice": map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "format_response"}},
+		"temperature": 0.65,
+		// Replies are 2-14 words plus a few short tool fields, so 160 tokens is
+		// plenty of headroom. Keeping this small matters: Groq's free/on_demand
+		// tier rate-limits on tokens-per-minute (OTPM), and the "requested"
+		// tokens counted against that limit scale with max_tokens, not just
+		// what's actually used. A smaller budget here means fewer 429s.
+		"max_tokens": 160,
+		"top_p":      1.0,
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+
+	respBytes, status, err := g.doWithRetry(ctx, bodyBytes)
+	if err == nil && status != http.StatusOK {
+		err = fmt.Errorf("groq API error (%d): %s", status, string(respBytes))
+	}
+	if err != nil {
+		if g.geminiKey == "" {
+			return nil, err
+		}
+		log.Printf("Groq failed, trying Gemini: %v", err)
+		text, gemErr := g.geminiReply(ctx, messages)
+		if gemErr != nil {
+			return nil, fmt.Errorf("%v; fallback: %w", err, gemErr)
+		}
+		return &ResponseFormatArgs{
+			ReplyText:       SanitizeText(text),
+			ReactionEmoji:   "no_reaction",
+			StickerCategory: "no_sticker",
+			SendVoiceNote:   "no_voice",
+		}, nil
+	}
+
+	var groqResp struct {
+		Choices []struct {
+			Message struct {
+				Role      string     `json:"role"`
+				Content   string     `json:"content"`
+				ToolCalls []ToolCall `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+
+	if err := json.Unmarshal(respBytes, &groqResp); err != nil {
+		return nil, fmt.Errorf("unmarshal response: %w", err)
+	}
+
+	if len(groqResp.Choices) == 0 {
+		return nil, fmt.Errorf("no choices returned by groq")
+	}
+
+	choice := groqResp.Choices[0].Message
+	result := &ResponseFormatArgs{
+		ReactionEmoji:   "no_reaction",
+		StickerCategory: "no_sticker",
+		SendVoiceNote:   "no_voice",
+	}
+
+	if len(choice.ToolCalls) > 0 {
+		argsStr := choice.ToolCalls[0].Function.Arguments
+		if err := json.Unmarshal([]byte(argsStr), result); err != nil {
+			result.ReplyText = SanitizeText(choice.Content)
+		} else {
+			result.ReplyText = SanitizeText(result.ReplyText)
+		}
+	} else {
+		result.ReplyText = SanitizeText(choice.Content)
+	}
+
+	return result, nil
+}
+
+func (g *GroqClient) DescribeImage(ctx context.Context, imageData []byte) (string, error) {
+	b64Image := base64.StdEncoding.EncodeToString(imageData)
+	dataURL := fmt.Sprintf("data:image/jpeg;base64,%s", b64Image)
+
+	messages := []map[string]interface{}{
+		{
+			"role": "user",
+			"content": []map[string]interface{}{
+				{
+					"type": "text",
+					"text": "Describe what is visible in this image in 1 brief, natural sentence like a human friend glancing at it.",
+				},
+				{
+					"type": "image_url",
+					"image_url": map[string]string{
+						"url": dataURL,
+					},
+				},
+			},
+		},
+	}
+
+	payload := map[string]interface{}{
+		"model":       g.visionModel,
+		"messages":    messages,
+		"temperature": 0.5,
+		"max_tokens":  150,
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+g.apiKey)
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+
+	var groqResp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+
+	if err := json.Unmarshal(respBytes, &groqResp); err != nil {
+		return "", err
+	}
+
+	if len(groqResp.Choices) == 0 {
+		return "", fmt.Errorf("no vision choices returned")
+	}
+
+	return groqResp.Choices[0].Message.Content, nil
 }
