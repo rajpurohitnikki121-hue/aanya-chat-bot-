@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"math/rand"
 	"net/http"
+	"strings"
 	"time"
 
 	tele "gopkg.in/telebot.v3"
@@ -54,6 +56,7 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 	log.Printf("Persona name resolved to: %s", cfg.BotName)
 
 	aiClient := ai.NewGroqClient(cfg.GroqAPIKey, cfg.GroqModel, cfg.GroqVisionModel)
+	aiClient.SetGeminiFallback(cfg.GeminiAPIKey, cfg.GeminiModel)
 
 	var store db.Store
 	if cfg.MongoURI != "" {
@@ -94,7 +97,45 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 	return kb, nil
 }
 
+// addressed reports whether the bot should answer. In private chat always; in
+// groups only when someone replies to it or says its name, which saves API calls.
+func (kb *KavyaBot) addressed(c tele.Context) bool {
+	msg := c.Message()
+	if msg == nil || c.Sender() == nil || c.Sender().IsBot {
+		return false
+	}
+	if msg.Chat.Type == tele.ChatPrivate {
+		return true
+	}
+	if msg.ReplyTo != nil && msg.ReplyTo.Sender != nil && msg.ReplyTo.Sender.ID == kb.teleBot.Me.ID {
+		return true
+	}
+	text := strings.ToLower(msg.Text + " " + msg.Caption)
+	if strings.Contains(text, "@"+strings.ToLower(kb.teleBot.Me.Username)) {
+		return true
+	}
+	name := strings.Fields(strings.ToLower(kb.cfg.BotName))
+	return len(name) > 0 && strings.Contains(text, name[0])
+}
+
+var welcomeLines = []string{
+	"%s Sawagat h ✨",
+	"%s wlcm wlcm 🎉",
+	"%s mere gc me wlcm h apka 🌸",
+	"huiii %s sawagat h 👀",
+}
+
 func (kb *KavyaBot) registerHandlers() {
+	kb.teleBot.Handle(tele.OnUserJoined, func(c tele.Context) error {
+		u := c.Message().UserJoined
+		if u == nil || u.IsBot {
+			return nil
+		}
+		tag := fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, u.ID, html.EscapeString(u.FirstName))
+		line := welcomeLines[rand.Intn(len(welcomeLines))]
+		return c.Send(fmt.Sprintf(line, tag), tele.ModeHTML)
+	})
+
 	kb.teleBot.Handle("/start", func(c tele.Context) error {
 		_ = c.Notify(tele.Typing)
 		time.Sleep(1 * time.Second)
@@ -141,11 +182,17 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle(tele.OnText, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		kb.burst.AddMessage(c, c.Text())
 		return nil
 	})
 
 	kb.teleBot.Handle(tele.OnSticker, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		st := c.Message().Sticker
 		alt := "sticker"
 		if st != nil && st.Emoji != "" {
@@ -157,6 +204,9 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle(tele.OnPhoto, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		photo := c.Message().Photo
 		if photo == nil {
 			return nil
@@ -166,14 +216,14 @@ func (kb *KavyaBot) registerHandlers() {
 		fileRC, err := kb.teleBot.File(&photo.File)
 		if err != nil {
 			log.Printf("Error downloading photo: %v", err)
-			return c.Send("couldn't open that photo for some reason")
+			return c.Reply("couldn't open that photo for some reason")
 		}
 		defer fileRC.Close()
 
 		photoBytes, err := io.ReadAll(fileRC)
 		if err != nil {
 			log.Printf("Error reading photo bytes: %v", err)
-			return c.Send("couldn't read that photo")
+			return c.Reply("couldn't read that photo")
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -198,21 +248,33 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle(tele.OnAnimation, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		kb.burst.AddMessage(c, "[user sent a GIF/animation]")
 		return nil
 	})
 
 	kb.teleBot.Handle(tele.OnVoice, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		kb.burst.AddMessage(c, "[user sent a voice note]")
 		return nil
 	})
 
 	kb.teleBot.Handle(tele.OnVideo, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		kb.burst.AddMessage(c, "[user sent a video]")
 		return nil
 	})
 
 	kb.teleBot.Handle(tele.OnDocument, func(c tele.Context) error {
+		if !kb.addressed(c) {
+			return nil
+		}
 		doc := c.Message().Document
 		fileName := "a document"
 		if doc != nil && doc.FileName != "" {
@@ -267,7 +329,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 	aiResp, err := kb.aiClient.GenerateResponse(ctx, systemPrompt, chatHist)
 	if err != nil {
 		log.Printf("AI error for chat %d: %v", chatID, err)
-		_ = c.Send(randomFallbackLine())
+		_ = c.Reply(randomFallbackLine())
 		return
 	}
 
@@ -281,7 +343,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 	if hasText {
 		_ = kb.store.SaveMessage(chatID, "assistant", replyText)
 		_ = c.Notify(tele.Typing)
-		if err := c.Send(replyText); err != nil {
+		if err := c.Reply(replyText); err != nil {
 			log.Printf("Error sending text reply: %v", err)
 		}
 	}
@@ -292,7 +354,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 			_ = c.Notify(tele.ChoosingSticker)
 			time.Sleep(1 * time.Second)
 			st := &tele.Sticker{File: tele.File{FileID: stickerID}}
-			if err := c.Send(st); err != nil {
+			if err := c.Reply(st); err != nil {
 				log.Printf("Error sending sticker reply: %v", err)
 			}
 		}
@@ -308,7 +370,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 			audioBytes, err := ai.GenerateElevenLabsTTS(ctx, kb.cfg.ElevenLabsAPIKey, kb.cfg.ElevenLabsVoiceID, aiResp.SendVoiceNote)
 			if err == nil {
 				voice := &tele.Voice{File: tele.FromReader(bytes.NewReader(audioBytes))}
-				if err := c.Send(voice); err == nil {
+				if err := c.Reply(voice); err == nil {
 					ttsSuccess = true
 				} else {
 					log.Printf("Error sending voice note: %v", err)
@@ -322,7 +384,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 			audioBytes, err := ai.GenerateTTS(ctx, kb.cfg.GeminiAPIKey, aiResp.SendVoiceNote)
 			if err == nil {
 				voice := &tele.Voice{File: tele.FromReader(bytes.NewReader(audioBytes))}
-				if err := c.Send(voice); err == nil {
+				if err := c.Reply(voice); err == nil {
 					ttsSuccess = true
 				} else {
 					log.Printf("Error sending voice note: %v", err)
@@ -336,7 +398,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 
 		if !ttsSuccess {
 			// Fallback: send as text if audio generation or sending failed
-			_ = c.Send("*(Voice Note Failed)*\n" + aiResp.SendVoiceNote)
+			_ = c.Reply("*(Voice Note Failed)*\n" + aiResp.SendVoiceNote)
 		}
 	}
 
