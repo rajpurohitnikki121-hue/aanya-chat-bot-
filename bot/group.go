@@ -8,12 +8,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	tele "gopkg.in/telebot.v3"
 )
 
 const (
-	greetWait  = 60 * time.Second // reply to a "hy" nobody answered
+	greetWait  = 5 * time.Second  // reply to a "hy" nobody answered
 	deadAfter  = 3 * time.Hour    // group counts as dead after this
 	maxTags    = 5
 	floodCount = 6
@@ -38,9 +39,25 @@ var (
 	ist     = time.FixedZone("IST", 19800)
 )
 
+// written without repeated letters, see plain()
 var greetings = map[string]bool{
-	"hi": true, "hii": true, "hiii": true, "hy": true, "hyy": true, "hey": true,
-	"hello": true, "helo": true, "hlo": true, "koi h": true, "koi hai": true,
+	"hi": true, "hy": true, "hey": true, "helo": true, "hlo": true,
+	"koi h": true, "koi hai": true,
+}
+
+// plain turns "Hyyy 👋!!" into "hy": letters only, repeats removed.
+func plain(text string) string {
+	var out []rune
+	for _, r := range strings.ToLower(text) {
+		if r != ' ' && !unicode.IsLetter(r) {
+			continue
+		}
+		if len(out) > 0 && out[len(out)-1] == r {
+			continue
+		}
+		out = append(out, r)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 var greetReplies = []string{
@@ -140,8 +157,7 @@ func (kb *KavyaBot) groupGuard(next tele.HandlerFunc) tele.HandlerFunc {
 			return nil
 		}
 
-		text := strings.Trim(strings.ToLower(strings.TrimSpace(m.Text)), ".!?, ")
-		if m.ReplyTo == nil && greetings[text] {
+		if m.ReplyTo == nil && greetings[plain(m.Text)] {
 			groupMu.Lock()
 			if g.greet != nil {
 				g.greet.Stop()
@@ -188,6 +204,7 @@ func (kb *KavyaBot) toggle(c tele.Context, name string) error {
 func (kb *KavyaBot) registerGroupFeatures() {
 	kb.teleBot.Handle("/active", func(c tele.Context) error { return kb.toggle(c, "active") })
 	kb.teleBot.Handle("/protect", func(c tele.Context) error { return kb.toggle(c, "protect") })
+	kb.registerLogger()
 	go kb.reviveLoop()
 }
 
