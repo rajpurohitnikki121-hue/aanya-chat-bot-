@@ -36,7 +36,13 @@ var (
 	profiles = map[int64]*Profile{}
 	userColl *mongo.Collection // nil means save to usersFile
 
-	likeRe = regexp.MustCompile(`(?i)(?:mujhe|muje|mujh ko|mko|mereko)\s+(.{2,30}?)\s+(?:bohot\s+|bahut\s+)?(?:pasand|psnd|pasnd)\b`)
+	// common ways people say what they like, in Hinglish or English
+	likeRes = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)(?:mujhe|muje|mujh ko|mko|mereko)\s+(.{2,30}?)\s+(?:bohot\s+|bahut\s+)?(?:pasand|psnd|pasnd|ach+h?a\s+(?:lagta|lgta)|ach+h?i\s+(?:lagti|lgti))`),
+		regexp.MustCompile(`(?i)\bi\s+(?:really\s+)?(?:like|love)\s+([\p{L}\p{N} ]{2,30})`),
+		regexp.MustCompile(`(?i)(?:my|meri|mera)\s+(?:fav|favourite|favorite)\s+([\p{L}\p{N} ]{2,25}?\s+(?:is|h|hai)\s+[\p{L}\p{N} ]{2,25})`),
+	}
+	notLikeRe = regexp.MustCompile(`(?i)\b(?:nhi|nahi|nahin|not|don'?t)\b`)
 	nameRe = regexp.MustCompile(`(?i)mera\s+(?:naam|nam)\s+([\p{L}]{2,20})\s+(?:h|hai|he)\b`)
 )
 
@@ -144,9 +150,19 @@ func (kb *KavyaBot) trackUser(next tele.HandlerFunc) tele.HandlerFunc {
 			if x := nameRe.FindStringSubmatch(m.Text); x != nil {
 				p.Nick, changed = x[1], true
 			}
-			if x := likeRe.FindStringSubmatch(m.Text); x != nil && !strings.Contains(strings.ToLower(m.Text), "nhi") {
-				addLike(p, x[1])
-				changed = true
+			if !notLikeRe.MatchString(m.Text) {
+				for _, re := range likeRes {
+					x := re.FindStringSubmatch(m.Text)
+					if x == nil {
+						continue
+					}
+					switch strings.ToLower(strings.TrimSpace(x[1])) {
+					case "you", "u", "it", "this", "that", "tum", "ye", "wo":
+						continue // not a real hobby or favourite
+					}
+					addLike(p, x[1])
+					changed = true
+				}
 			}
 		}
 		if changed {
@@ -190,6 +206,8 @@ func forgetChat(id int64) {
 }
 
 func (kb *KavyaBot) registerUserCommands() {
+	kb.registerBroadcast()
+
 	kb.teleBot.Handle("/stats", func(c tele.Context) error {
 		// group names are shown only to the owner, in DM
 		showNames := c.Chat().Type == tele.ChatPrivate && c.Sender().ID == kb.cfg.OwnerID
@@ -235,20 +253,7 @@ func (kb *KavyaBot) registerUserCommands() {
 		return c.Send(text)
 	})
 
-	kb.teleBot.Handle("/pasand", func(c tele.Context) error {
-		like := strings.Join(c.Args(), " ")
-		if like == "" {
-			return c.Reply("aise likho /pasand momos")
-		}
-		userMu.Lock()
-		p, _ := profileOf(c.Sender().ID, c.Sender().FirstName)
-		addLike(p, like)
-		saveProfile(p)
-		userMu.Unlock()
-		return c.Reply("yaad rakh lia ✨")
-	})
-
-	kb.teleBot.Handle("/bhoolja", func(c tele.Context) error {
+	kb.teleBot.Handle("/forget", func(c tele.Context) error {
 		userMu.Lock()
 		p, _ := profileOf(c.Sender().ID, c.Sender().FirstName)
 		p.Nick, p.Likes = "", nil
