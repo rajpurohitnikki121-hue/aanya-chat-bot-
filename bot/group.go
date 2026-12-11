@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	deadAfter  = 3 * time.Hour    // group counts as dead after this
+	deadAfter  = 1 * time.Hour    // group counts as dead after this
 	maxTags    = 5
 	floodCount = 6
 	floodSpan  = 8 * time.Second
@@ -25,7 +25,7 @@ type groupState struct {
 	members map[int64]string
 	lastMsg time.Time
 	revived bool
-	active  bool // dead-chat tagging, off until an admin turns it on
+	active  bool // dead-chat tagging, on unless an admin turns it off
 	protect bool // link and flood protection, off until an admin turns it on
 	recent  map[int64][]time.Time
 }
@@ -58,15 +58,15 @@ func plain(text string) string {
 }
 
 var greetReplies = []string{
-	"suiiii kaise ho🤧",
-	"huiii huiii  ✨",
-	"hemlooo kkrh🥀",
-	"arre aao aao kaise ho😭",
+	"huii hello 👀 kaise ho",
+	"hy hy me hu na ✨",
+	"hellooo kkrh",
+	"arre aao aao 😌 kaise ho",
 }
 
 var reviveLines = []string{
 	"kaha gayab ho sb 👀",
-	"gc itna shant kyo h bhaye 😭",
+	"gc itna shant kyo h yrr 😭",
 	"aao aao bate kro ✨",
 	"koi truth or dare khelega? /truthdare",
 	"quiz khele? /quiz 👀",
@@ -80,7 +80,7 @@ func isGroup(chat *tele.Chat) bool {
 func stateOf(chat *tele.Chat) *groupState {
 	g, ok := groups[chat.ID]
 	if !ok {
-		g = &groupState{chat: chat, members: map[int64]string{}, recent: map[int64][]time.Time{}}
+		g = &groupState{chat: chat, active: true, members: map[int64]string{}, recent: map[int64][]time.Time{}}
 		groups[chat.ID] = g
 	}
 	return g
@@ -114,6 +114,7 @@ func (kb *KavyaBot) groupGuard(next tele.HandlerFunc) tele.HandlerFunc {
 			return next(c)
 		}
 
+		watchGame(m)
 		now := time.Now()
 		uid := m.Sender.ID
 
@@ -140,10 +141,10 @@ func (kb *KavyaBot) groupGuard(next tele.HandlerFunc) tele.HandlerFunc {
 				log.Printf("Protection delete failed (is the bot admin?): %v", err)
 			}
 			if !flood {
-				return c.Send("link mt dalo varna hath Kat dugi u ke 🙅")
+				return c.Send("link allowed nhi h yha 🙅")
 			}
 			if warn {
-				return c.Send("itna spam noiii kro 😭")
+				return c.Send("itna spam nhi kro 😭")
 			}
 			return nil
 		}
@@ -186,7 +187,7 @@ func (kb *KavyaBot) registerGroupFeatures() {
 
 // reviveLoop tags a few recent chatters once when a group goes quiet.
 func (kb *KavyaBot) reviveLoop() {
-	for range time.Tick(10 * time.Minute) {
+	for range time.Tick(5 * time.Minute) {
 		if h := time.Now().In(ist).Hour(); h < 10 || h >= 22 {
 			continue
 		}
