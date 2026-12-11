@@ -198,7 +198,7 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle("/games", func(c tele.Context) error {
-		return c.Send("Available games:\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/new, /new4, /new5, /new6 — Wordle (word guess)\n/end — end the running Wordle\n/wordleboard, /wordlescore — Wordle leaderboard/score\n/coins — your balance\n/leaderboard — top coin earners")
+		return c.Send("Available games:\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/coins — your balance\n/leaderboard — top coin earners")
 	})
 
 	kb.teleBot.Handle("/reset", func(c tele.Context) error {
@@ -211,9 +211,6 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle(tele.OnText, func(c tele.Context) error {
-		// A plain word of the right length is checked against any Wordle
-		// game running in this chat first — any member can guess, not just
-		// whoever is "addressed", so this must run before that check.
 		if games.TryHandleWordleGuess(c) {
 			return nil
 		}
