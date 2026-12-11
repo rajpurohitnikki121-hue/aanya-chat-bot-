@@ -38,6 +38,10 @@ func NewBurstManager(delaySec float64, onComplete BurstCallback) *BurstManager {
 }
 
 func (b *BurstManager) AddMessage(c tele.Context, text string) {
+	if isGameGuess(c.Message()) {
+		return
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
