@@ -333,37 +333,51 @@ func editBoardMessage(b *tele.Bot, msg *tele.Message, text string, markup *tele.
 	return err
 }
 
-// wordleBoardView builds the board message text and inline keyboard.
+// wordleBoardView builds the board message text — the whole guess grid
+// rendered as colored-square + bold-letter rows, WordSeek-style, instead of
+// a grid of inline buttons (which reads as a boxy, obviously-a-bot layout).
 // inProgress controls whether we still show "guess" wording vs a finished
-// game's framing.
+// game's framing. No inline keyboard is used for the board anymore, so the
+// second return value is always nil.
 func wordleBoardView(sess *wordleSession, lastPlayer string, inProgress bool) (string, *tele.ReplyMarkup) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "🔤 Wordle (%d letters)\n", sess.wordLength)
-	fmt.Fprintf(&b, "Guesses: %d/%d\n", len(sess.guesses), maxWordleGuesses)
-	b.WriteString("🟩 sahi jagah  🟦 word me h galat jagah  🟥 word me nahi h\n")
-	if lastPlayer != "" {
-		fmt.Fprintf(&b, "\nLast guess by %s: %s", lastPlayer, lastGuessDisplay(sess))
-	}
-	if !inProgress {
-		if lastPlayerWon(sess) {
-			b.WriteString("\n\n✅ solved!")
-		}
+	fmt.Fprintf(&b, "🔤 *%d-letter Wordle*\n\n", sess.wordLength)
+	fmt.Fprintf(&b, "*%d/%d* guesses\n\n", len(sess.guesses), maxWordleGuesses)
+	b.WriteString(wordleGrid(sess))
+
+	if !inProgress && lastPlayerWon(sess) {
+		b.WriteString("\n✅ solved!")
+	} else if lastPlayer != "" {
+		fmt.Fprintf(&b, "\nlast guess by %s", lastPlayer)
 	}
 
-	markup := wordleBoardMarkup(sess)
-	return b.String(), markup
+	return b.String(), nil
 }
 
-func lastGuessDisplay(sess *wordleSession) string {
+// wordleGrid renders every guess so far as one row of colored-square +
+// bold-letter emoji, capped to the most recent rows so the message stays
+// well under Telegram's ~4096 character limit even at 30 guesses.
+func wordleGrid(sess *wordleSession) string {
 	if len(sess.guesses) == 0 {
-		return ""
+		return "_koi guess nahi abhi, type karo ek word_"
 	}
-	last := sess.guesses[len(sess.guesses)-1]
-	colors := wordleColor(last, sess.answer)
+
+	const maxRows = 20 // generous headroom under the message size limit
+	guesses := sess.guesses
+	if len(guesses) > maxRows {
+		guesses = guesses[len(guesses)-maxRows:]
+	}
+
 	var out strings.Builder
-	for i, r := range last {
-		out.WriteString(emojiFor(colors[i]))
-		out.WriteRune(r)
+	for _, g := range guesses {
+		colors := wordleColor(g, sess.answer)
+		for i, r := range g {
+			out.WriteString(emojiFor(colors[i]))
+			out.WriteString("*")
+			out.WriteRune(r)
+			out.WriteString("* ")
+		}
+		out.WriteString("\n")
 	}
 	return out.String()
 }
@@ -373,36 +387,6 @@ func lastPlayerWon(sess *wordleSession) bool {
 		return false
 	}
 	return sess.guesses[len(sess.guesses)-1] == sess.answer
-}
-
-// wordleBoardMarkup renders one inline button per letter, capped so the
-// total stays under Telegram's 100-button limit: only the most recent
-// 100/wordLength guess-rows are shown.
-func wordleBoardMarkup(sess *wordleSession) *tele.ReplyMarkup {
-	if len(sess.guesses) == 0 {
-		return nil
-	}
-
-	maxRows := 100 / sess.wordLength
-	guesses := sess.guesses
-	if len(guesses) > maxRows {
-		guesses = guesses[len(guesses)-maxRows:]
-	}
-
-	m := &tele.ReplyMarkup{}
-	var rows []tele.Row
-	for _, g := range guesses {
-		colors := wordleColor(g, sess.answer)
-		var btns []tele.Btn
-		for i, r := range g {
-			btn := wordleCellBtn
-			btn.Text = emojiFor(colors[i]) + string(r)
-			btns = append(btns, btn)
-		}
-		rows = append(rows, m.Row(btns...))
-	}
-	m.Inline(rows...)
-	return m
 }
 
 func emojiFor(color string) string {
