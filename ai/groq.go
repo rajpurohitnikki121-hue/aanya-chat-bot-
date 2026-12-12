@@ -15,6 +15,7 @@ import (
 const (
 	groqCompletionsURL   = "https://api.groq.com/openai/v1/chat/completions"
 	geminiCompletionsURL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+	cloudflareRunURLFmt  = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s"
 )
 
 type Message struct {
@@ -47,12 +48,93 @@ type GroqClient struct {
 	httpClient  *http.Client
 	geminiKey   string
 	geminiModel string
+
+	cfAccountID string
+	cfAPIToken  string
+	cfModel     string
 }
 
 // SetGeminiFallback is used for text replies when Groq fails or hits its limit.
 func (g *GroqClient) SetGeminiFallback(key, model string) {
 	g.geminiKey = key
 	g.geminiModel = model
+}
+
+// SetCloudflareFallback is the 3rd-line fallback, tried only when both Groq
+// and Gemini fail. Uses Cloudflare Workers AI's REST API (not Anthropic's
+// Claude API, despite the model name containing "ai" providers — this is
+// Cloudflare's own hosted-model product).
+func (g *GroqClient) SetCloudflareFallback(accountID, apiToken, model string) {
+	g.cfAccountID = accountID
+	g.cfAPIToken = apiToken
+	g.cfModel = model
+}
+
+func (g *GroqClient) cloudflareReply(ctx context.Context, messages []Message) (string, error) {
+	msgs := append([]Message{}, messages...)
+	msgs[0].Content += "\n\nNo tools are available now. Answer with only the short reply text."
+
+	body, err := json.Marshal(map[string]interface{}{"messages": msgs})
+	if err != nil {
+		return "", err
+	}
+
+	url := fmt.Sprintf(cloudflareRunURLFmt, g.cfAccountID, g.cfModel)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+g.cfAPIToken)
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("cloudflare workers AI error (%d): %s", resp.StatusCode, string(respBytes))
+	}
+
+	// Cloudflare Workers AI's response shape differs from the OpenAI-style
+	// ones above: {"result": {"response": "..."}, "success": true, ...}.
+	// Some chat models instead nest OpenAI-style choices under result, so we
+	// try both shapes before giving up.
+	var out struct {
+		Success bool `json:"success"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Result struct {
+			Response string `json:"response"`
+			Choices  []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return "", err
+	}
+	if !out.Success {
+		if len(out.Errors) > 0 {
+			return "", fmt.Errorf("cloudflare workers AI error: %s", out.Errors[0].Message)
+		}
+		return "", fmt.Errorf("cloudflare workers AI returned success=false")
+	}
+	if out.Result.Response != "" {
+		return out.Result.Response, nil
+	}
+	if len(out.Result.Choices) > 0 {
+		return out.Result.Choices[0].Message.Content, nil
+	}
+	return "", fmt.Errorf("no response text returned by cloudflare workers AI")
 }
 
 func (g *GroqClient) geminiReply(ctx context.Context, messages []Message) (string, error) {
@@ -237,13 +319,27 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 		err = fmt.Errorf("groq API error (%d): %s", status, string(respBytes))
 	}
 	if err != nil {
-		if g.geminiKey == "" {
+		if g.geminiKey != "" {
+			log.Printf("Groq failed, trying Gemini: %v", err)
+			text, gemErr := g.geminiReply(ctx, messages)
+			if gemErr == nil {
+				return &ResponseFormatArgs{
+					ReplyText:       SanitizeText(text),
+					ReactionEmoji:   "no_reaction",
+					StickerCategory: "no_sticker",
+					SendVoiceNote:   "no_voice",
+				}, nil
+			}
+			err = fmt.Errorf("%v; gemini fallback: %w", err, gemErr)
+		}
+
+		if g.cfAccountID == "" || g.cfAPIToken == "" {
 			return nil, err
 		}
-		log.Printf("Groq failed, trying Gemini: %v", err)
-		text, gemErr := g.geminiReply(ctx, messages)
-		if gemErr != nil {
-			return nil, fmt.Errorf("%v; fallback: %w", err, gemErr)
+		log.Printf("Gemini also failed, trying Cloudflare Workers AI: %v", err)
+		text, cfErr := g.cloudflareReply(ctx, messages)
+		if cfErr != nil {
+			return nil, fmt.Errorf("%v; cloudflare fallback: %w", err, cfErr)
 		}
 		return &ResponseFormatArgs{
 			ReplyText:       SanitizeText(text),
