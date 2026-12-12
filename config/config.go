@@ -18,6 +18,11 @@ type Config struct {
 	ElevenLabsVoiceID string
 	MongoURI          string
 
+	// 3rd-line text fallback, tried only if both Groq and Gemini fail.
+	// Cloudflare Workers AI (api.cloudflare.com), not Anthropic's Claude API.
+	CloudflareAccountID string
+	CloudflareAPIToken  string
+
 	// Persona settings
 	// BotName: leave blank in .env to have the bot auto-detect its own
 	// display name from Telegram (whatever you set it to in @BotFather) —
@@ -33,6 +38,7 @@ type Config struct {
 	GroqModel       string
 	GroqVisionModel string
 	GeminiModel     string
+	CloudflareModel string
 
 	// Pacing & context limits (sensibly defaulted in code)
 	BurstDelaySec  float64
@@ -87,22 +93,32 @@ func LoadConfig() *Config {
 		geminiModel = "gemini-3.5-flash-lite"
 	}
 
+	cfAccountID := strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID"))
+	cfAPIToken := strings.TrimSpace(os.Getenv("CLOUDFLARE_API_TOKEN"))
+	cfModel := os.Getenv("CLOUDFLARE_MODEL")
+	if cfModel == "" {
+		cfModel = "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+	}
+
 	return &Config{
-		BotToken:          botToken,
-		GroqAPIKey:        groqKey,
-		GeminiAPIKey:      geminiKey,
-		ElevenLabsAPIKey:  elevenKey,
-		ElevenLabsVoiceID: elevenVoice,
-		MongoURI:          strings.TrimSpace(mongoURI),
-		BotName:           botName,
-		OwnerID:           ownerID,
-		ChannelLink:       channelLink,
-		GroqModel:         groqModel,
-		GroqVisionModel:   groqVisionModel,
-		GeminiModel:       geminiModel,
-		BurstDelaySec:     1.0,
-		TypingDelaySec:    0.4,
-		HistoryLimit:      8,
-		SQLitePath:        "data/kavya.db",
+		BotToken:            botToken,
+		GroqAPIKey:          groqKey,
+		GeminiAPIKey:        geminiKey,
+		ElevenLabsAPIKey:    elevenKey,
+		ElevenLabsVoiceID:   elevenVoice,
+		MongoURI:            strings.TrimSpace(mongoURI),
+		BotName:             botName,
+		OwnerID:             ownerID,
+		ChannelLink:         channelLink,
+		GroqModel:           groqModel,
+		GroqVisionModel:     groqVisionModel,
+		GeminiModel:         geminiModel,
+		CloudflareAccountID: cfAccountID,
+		CloudflareAPIToken:  cfAPIToken,
+		CloudflareModel:     cfModel,
+		BurstDelaySec:       1.0,
+		TypingDelaySec:      0.4,
+		HistoryLimit:        8,
+		SQLitePath:          "data/kavya.db",
 	}
 }
