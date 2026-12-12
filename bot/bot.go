@@ -57,6 +57,7 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 
 	aiClient := ai.NewGroqClient(cfg.GroqAPIKey, cfg.GroqModel, cfg.GroqVisionModel)
 	aiClient.SetGeminiFallback(cfg.GeminiAPIKey, cfg.GeminiModel)
+	aiClient.SetCloudflareFallback(cfg.CloudflareAccountID, cfg.CloudflareAPIToken, cfg.CloudflareModel)
 
 	var store db.Store
 	if cfg.MongoURI != "" {
