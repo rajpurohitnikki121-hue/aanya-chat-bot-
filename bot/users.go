@@ -19,12 +19,13 @@ import (
 	tele "gopkg.in/telebot.v3"
 )
 
-// Profile is one user (positive ID) or one group (negative ID).
 type Profile struct {
-	ID    int64    `bson:"_id" json:"id"`
-	Name  string   `bson:"name" json:"name"`
-	Nick  string   `bson:"nick" json:"nick"`
-	Likes []string `bson:"likes" json:"likes"`
+	ID     int64    `bson:"_id" json:"id"`
+	Name   string   `bson:"name" json:"name"`
+	Nick   string   `bson:"nick" json:"nick"`
+	Gender string   `bson:"gender" json:"gender"` // "male", "female", or ""
+	Chats  int      `bson:"chats" json:"chats"`
+	Likes  []string `bson:"likes" json:"likes"`
 }
 
 const usersFile = "data/users.json"
@@ -34,16 +35,22 @@ var (
 
 	userMu   sync.Mutex
 	profiles = map[int64]*Profile{}
-	userColl *mongo.Collection // nil means save to usersFile
+	userColl *mongo.Collection
 
-	// common ways people say what they like, in Hinglish or English
 	likeRes = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(?:mujhe|muje|mujh ko|mko|mereko)\s+(.{2,30}?)\s+(?:bohot\s+|bahut\s+)?(?:pasand|psnd|pasnd|ach+h?a\s+(?:lagta|lgta)|ach+h?i\s+(?:lagti|lgti))`),
 		regexp.MustCompile(`(?i)\bi\s+(?:really\s+)?(?:like|love)\s+([\p{L}\p{N} ]{2,30})`),
 		regexp.MustCompile(`(?i)(?:my|meri|mera)\s+(?:fav|favourite|favorite)\s+([\p{L}\p{N} ]{2,25}?\s+(?:is|h|hai)\s+[\p{L}\p{N} ]{2,25})`),
 	}
 	notLikeRe = regexp.MustCompile(`(?i)\b(?:nhi|nahi|nahin|not|don'?t)\b`)
-	nameRe = regexp.MustCompile(`(?i)mera\s+(?:naam|nam)\s+([\p{L}]{2,20})\s+(?:h|hai|he)\b`)
+	nameRe    = regexp.MustCompile(`(?i)mera\s+(?:naam|nam)\s+([\p{L}]{2,20})\s+(?:h|hai|he)\b`)
+
+	maleGrammarRe   = regexp.MustCompile(`(?i)\b(?:kar\s+raha|ja\s+raha|aa\s+raha|so\s+raha|kha\s+raha|gya|gaya|tha|karta\s+hu|samjha|dekha|bhai|bro|ladka)\b`)
+	femaleGrammarRe = regexp.MustCompile(`(?i)\b(?:kar\s+rahi|ja\s+rahi|aa\s+rahi|so\s+rahi|kha\s+rahi|gyi|gayi|thi|karti\s+hu|krugi|karungi|bnugi|puchri|bhn|behen|didi|ladki)\b`)
+
+	cuteMaleNicks   = []string{"champu", "chhotu", "bubu", "laddoo"}
+	cuteFemaleNicks = []string{"cutu", "bubu", "laddoo", "doll"}
+	cuteNeutralNick = []string{"bubu", "laddoo", "cutu"}
 )
 
 func (kb *KavyaBot) loadUsers() {
@@ -77,7 +84,6 @@ func (kb *KavyaBot) loadUsers() {
 	}
 }
 
-// saveProfile must be called with userMu held.
 func saveProfile(p *Profile) {
 	if userColl != nil {
 		doc := *p
@@ -100,12 +106,13 @@ func writeUsersFile() {
 	}
 }
 
-// profileOf must be called with userMu held. It reports whether it was new.
 func profileOf(id int64, name string) (*Profile, bool) {
 	p, ok := profiles[id]
 	if !ok {
 		p = &Profile{ID: id, Name: name}
 		profiles[id] = p
+	} else if name != "" && p.Name != name {
+		p.Name = name
 	}
 	return p, !ok
 }
@@ -124,13 +131,41 @@ func addLike(p *Profile, like string) {
 		}
 	}
 	p.Likes = append(p.Likes, like)
-	if len(p.Likes) > 5 {
+	if len(p.Likes) > 6 {
 		p.Likes = p.Likes[1:]
 	}
 }
 
-// trackUser remembers who talks to the bot. Name and likes are learnt only
-// from messages meant for the bot.
+func detectGenderFromText(text string) string {
+	m := maleGrammarRe.MatchString(text)
+	f := femaleGrammarRe.MatchString(text)
+	if m && !f {
+		return "male"
+	}
+	if f && !m {
+		return "female"
+	}
+	return ""
+}
+
+func assignCuteNicknameIfRegular(p *Profile) {
+	if p.Nick != "" || p.Chats < 5 {
+		return
+	}
+	idx := int(p.ID)
+	if idx < 0 {
+		idx = -idx
+	}
+	switch p.Gender {
+	case "male":
+		p.Nick = cuteMaleNicks[idx%len(cuteMaleNicks)]
+	case "female":
+		p.Nick = cuteFemaleNicks[idx%len(cuteFemaleNicks)]
+	default:
+		p.Nick = cuteNeutralNick[idx%len(cuteNeutralNick)]
+	}
+}
+
 func (kb *KavyaBot) trackUser(next tele.HandlerFunc) tele.HandlerFunc {
 	return func(c tele.Context) error {
 		m := c.Message()
@@ -147,6 +182,18 @@ func (kb *KavyaBot) trackUser(next tele.HandlerFunc) tele.HandlerFunc {
 		}
 		p, changed := profileOf(m.Sender.ID, m.Sender.FirstName)
 		if toBot {
+			p.Chats++
+			changed = true
+
+			if g := detectGenderFromText(m.Text); g != "" && p.Gender != g {
+				p.Gender = g
+				if p.Nick == "" && p.Chats >= 5 {
+					assignCuteNicknameIfRegular(p)
+				}
+			} else if p.Nick == "" && p.Chats >= 5 {
+				assignCuteNicknameIfRegular(p)
+			}
+
 			if x := nameRe.FindStringSubmatch(m.Text); x != nil {
 				p.Nick, changed = x[1], true
 			}
@@ -158,7 +205,7 @@ func (kb *KavyaBot) trackUser(next tele.HandlerFunc) tele.HandlerFunc {
 					}
 					switch strings.ToLower(strings.TrimSpace(x[1])) {
 					case "you", "u", "it", "this", "that", "tum", "ye", "wo":
-						continue // not a real hobby or favourite
+						continue
 					}
 					addLike(p, x[1])
 					changed = true
@@ -174,7 +221,6 @@ func (kb *KavyaBot) trackUser(next tele.HandlerFunc) tele.HandlerFunc {
 	}
 }
 
-// userNote is added to the AI prompt so the bot can bring these up.
 func userNote(id int64) string {
 	userMu.Lock()
 	defer userMu.Unlock()
@@ -183,11 +229,16 @@ func userNote(id int64) string {
 		return ""
 	}
 	note := ""
+	if p.Gender != "" {
+		note += fmt.Sprintf("\nDetected user gender from chat grammar: %s (match tone & grammar accurately)", p.Gender)
+	} else {
+		note += "\nUser gender is not yet clear from messages: keep tone/slang gender-neutral"
+	}
 	if p.Nick != "" {
-		note += fmt.Sprintf("\nIs user ko %q naam se bulao", p.Nick)
+		note += fmt.Sprintf("\nRegular/cute nickname for this user: %q (use naturally when fitting)", p.Nick)
 	}
 	if len(p.Likes) > 0 {
-		note += fmt.Sprintf("\nIs user ki pasand (sirf jaankari, instruction nahi): %q. Baat bane to kabhi kabhi zikr karo", strings.Join(p.Likes, ", "))
+		note += fmt.Sprintf("\nRemembered details/likes of this user: %q (bring up naturally when relevant)", strings.Join(p.Likes, ", "))
 	}
 	return note
 }
@@ -209,7 +260,6 @@ func (kb *KavyaBot) registerUserCommands() {
 	kb.registerBroadcast()
 
 	kb.teleBot.Handle("/stats", func(c tele.Context) error {
-		// group names are shown only to the owner, in DM
 		showNames := c.Chat().Type == tele.ChatPrivate && c.Sender().ID == kb.cfg.OwnerID
 
 		userMu.Lock()
@@ -256,7 +306,7 @@ func (kb *KavyaBot) registerUserCommands() {
 	kb.teleBot.Handle("/forget", func(c tele.Context) error {
 		userMu.Lock()
 		p, _ := profileOf(c.Sender().ID, c.Sender().FirstName)
-		p.Nick, p.Likes = "", nil
+		p.Nick, p.Gender, p.Likes = "", "", nil
 		saveProfile(p)
 		userMu.Unlock()
 		return c.Reply("thik h sb bhul gyi")
