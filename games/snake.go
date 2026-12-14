@@ -33,7 +33,6 @@ type snakeGame struct {
 	LastRoll  int
 	LastEvent string
 	Players   []*snakePlayer
-	MsgID     int
 	UpdatedAt time.Time
 }
 
@@ -97,8 +96,6 @@ func startSnakeLobby(c tele.Context) error {
 	sender := c.Sender()
 
 	snakeMu.Lock()
-	defer snakeMu.Unlock()
-
 	pal := tokenPalette[0]
 	g := &snakeGame{
 		ChatID:    chatID,
@@ -112,20 +109,18 @@ func startSnakeLobby(c tele.Context) error {
 		UpdatedAt: time.Now(),
 	}
 	snakeGames[chatID] = g
-
+	caption := snakeCaptionText(g)
 	imgBytes, err := renderSnakeBoard(g)
-	if err != nil {
-		return c.Send(snakeCaptionText(g), snakeLobbyMarkup())
+	snakeMu.Unlock()
+
+	if err != nil || len(imgBytes) == 0 {
+		return c.Send(caption, snakeLobbyMarkup())
 	}
 	photo := &tele.Photo{
 		File:    tele.FromReader(bytes.NewReader(imgBytes)),
-		Caption: snakeCaptionText(g),
+		Caption: caption,
 	}
-	sent, err := c.Send(photo, snakeLobbyMarkup())
-	if err == nil && sent != nil {
-		g.MsgID = sent.ID
-	}
-	return err
+	return c.Send(photo, snakeLobbyMarkup())
 }
 
 func handleSnakeJoin(c tele.Context) error {
@@ -172,7 +167,7 @@ func handleSnakeJoin(c tele.Context) error {
 	snakeMu.Unlock()
 
 	_ = c.Respond(&tele.CallbackResponse{Text: "Joined " + pal.emoji})
-	return refreshSnakeMessage(c, g, caption, imgBytes, snakeLobbyMarkup())
+	return refreshSnakeMessage(c, caption, imgBytes, snakeLobbyMarkup())
 }
 
 func handleSnakeStart(c tele.Context) error {
@@ -210,7 +205,7 @@ func handleSnakeStart(c tele.Context) error {
 	snakeMu.Unlock()
 
 	_ = c.Respond(&tele.CallbackResponse{Text: "Game started!"})
-	return refreshSnakeMessage(c, g, caption, imgBytes, snakeActiveMarkup())
+	return refreshSnakeMessage(c, caption, imgBytes, snakeActiveMarkup())
 }
 
 func handleSnakeLeave(c tele.Context) error {
@@ -265,7 +260,7 @@ func handleSnakeLeave(c tele.Context) error {
 	snakeMu.Unlock()
 
 	_ = c.Respond(&tele.CallbackResponse{Text: "Left lobby"})
-	return refreshSnakeMessage(c, g, caption, imgBytes, markup)
+	return refreshSnakeMessage(c, caption, imgBytes, markup)
 }
 
 func handleSnakeCancel(c tele.Context) error {
@@ -340,7 +335,7 @@ func handleSnakeRoll(c tele.Context, store *Store) error {
 			snakeMu.Unlock()
 
 			_ = c.Respond(&tele.CallbackResponse{Text: "You won!"})
-			_ = refreshSnakeMessage(c, g, caption, imgBytes, nil)
+			_ = refreshSnakeMessage(c, caption, imgBytes, nil)
 			if store != nil {
 				bal, _ := store.AddCoins(chatID, cur.ID, cur.Name, 30)
 				return c.Send(fmt.Sprintf("🏆 %s ne Snake & Ladder jeet liya!\n+30 coins 🪙 (total: %d)", cur.Name, bal))
@@ -361,20 +356,10 @@ func handleSnakeRoll(c tele.Context, store *Store) error {
 	snakeMu.Unlock()
 
 	_ = c.Respond(&tele.CallbackResponse{Text: fmt.Sprintf("Rolled %d", roll)})
-	return refreshSnakeMessage(c, g, caption, imgBytes, snakeActiveMarkup())
+	return refreshSnakeMessage(c, caption, imgBytes, snakeActiveMarkup())
 }
 
-func refreshSnakeMessage(c tele.Context, g *snakeGame, caption string, imgBytes []byte, markup *tele.ReplyMarkup) error {
-	if len(imgBytes) > 0 && c.Message() != nil && c.Message().Photo != nil {
-		media := &tele.Photo{
-			File:    tele.FromReader(bytes.NewReader(imgBytes)),
-			Caption: caption,
-		}
-		if markup != nil {
-			return c.EditOrReply(media, markup)
-		}
-		return c.EditOrReply(media)
-	}
+func refreshSnakeMessage(c tele.Context, caption string, imgBytes []byte, markup *tele.ReplyMarkup) error {
 	if len(imgBytes) > 0 {
 		photo := &tele.Photo{
 			File:    tele.FromReader(bytes.NewReader(imgBytes)),
@@ -412,19 +397,19 @@ func snakeActiveMarkup() *tele.ReplyMarkup {
 func snakeCaptionText(g *snakeGame) string {
 	var b strings.Builder
 	if !g.Started {
-		b.WriteString("🐍🪜 *SNAKE & LADDER — LOBBY*\n")
+		b.WriteString("🐍🪜 SNAKE & LADDER — LOBBY\n")
 	} else if g.Over {
-		b.WriteString("🏆 *SNAKE & LADDER — FINISHED*\n")
+		b.WriteString("🏆 SNAKE & LADDER — FINISHED\n")
 	} else {
-		b.WriteString("🐍🪜 *SNAKE & LADDER — LIVE*\n")
+		b.WriteString("🐍🪜 SNAKE & LADDER — LIVE\n")
 	}
 	b.WriteString(fmt.Sprintf("Players: %d/4 (min 2)\n", len(g.Players)))
 	for _, p := range g.Players {
-		b.WriteString(fmt.Sprintf("%s %s — Square *%d*\n", p.Emoji, p.Name, p.Pos))
+		b.WriteString(fmt.Sprintf("%s %s — Square %d\n", p.Emoji, p.Name, p.Pos))
 	}
 	if g.Started && !g.Over && len(g.Players) > 0 {
 		cur := g.Players[g.TurnIdx]
-		b.WriteString(fmt.Sprintf("\n🎯 Turn: %s *%s*\n", cur.Emoji, cur.Name))
+		b.WriteString(fmt.Sprintf("\n🎯 Turn: %s %s\n", cur.Emoji, cur.Name))
 	}
 	b.WriteString("📢 " + g.LastEvent)
 	return b.String()
