@@ -42,10 +42,6 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 		return nil, fmt.Errorf("telebot init error: %w", err)
 	}
 
-	// Auto-detect the persona's name from the bot's actual Telegram profile
-	// (whatever you named it in @BotFather) unless BOT_NAME was explicitly
-	// set in .env to override it. This way renaming the bot on Telegram is
-	// enough — no code/env change needed for the AI to pick up the new name.
 	if cfg.BotName == "" && b.Me != nil {
 		if b.Me.FirstName != "" {
 			cfg.BotName = b.Me.FirstName
@@ -91,8 +87,13 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 		gamesStore: gamesStore,
 	}
 
-	kb.burst = NewBurstManager(cfg.BurstDelaySec, kb.handleAggregatedMessage)
-	kb.teleBot.Use(kb.groupGuard) // must come before the handlers
+	burstSec := cfg.BurstDelaySec
+	if burstSec <= 0 || burstSec > 0.6 {
+		burstSec = 0.35
+	}
+	kb.burst = NewBurstManager(burstSec, kb.handleAggregatedMessage)
+
+	kb.teleBot.Use(kb.groupGuard)
 	kb.loadUsers()
 	kb.teleBot.Use(kb.trackUser)
 	kb.teleBot.Use(kb.afkGuard)
@@ -104,11 +105,10 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 	games.RegisterQuiz(kb.teleBot, kb.gamesStore)
 	games.RegisterTicTacToe(kb.teleBot, kb.gamesStore)
 	games.RegisterWordle(kb.teleBot, kb.gamesStore)
+	games.RegisterSnake(kb.teleBot, kb.gamesStore)
 	return kb, nil
 }
 
-// addressed reports whether the bot should answer. In private chat always; in
-// groups only when someone replies to it or says its name, which saves API calls.
 func (kb *KavyaBot) addressed(c tele.Context) bool {
 	msg := c.Message()
 	if msg == nil || c.Sender() == nil || c.Sender().IsBot {
@@ -121,14 +121,13 @@ func (kb *KavyaBot) addressed(c tele.Context) bool {
 		return true
 	}
 	text := strings.ToLower(msg.Text + " " + msg.Caption)
-	if strings.Contains(text, "@"+strings.ToLower(kb.teleBot.Me.Username)) {
+	if kb.teleBot.Me != nil && kb.teleBot.Me.Username != "" && strings.Contains(text, "@"+strings.ToLower(kb.teleBot.Me.Username)) {
 		return true
 	}
 	name := strings.Fields(strings.ToLower(kb.cfg.BotName))
-	if len(name) > 0 && strings.Contains(text, name[0]) {
+	if len(name) > 0 && name[0] != "" && strings.Contains(text, name[0]) {
 		return true
 	}
-	// plain group messages: not a reply and nobody tagged
 	if msg.ReplyTo != nil || strings.Contains(text, "@") || strings.HasPrefix(msg.Text, "/") {
 		return false
 	}
@@ -169,7 +168,6 @@ func (kb *KavyaBot) registerHandlers() {
 	kb.teleBot.Handle("/start", func(c tele.Context) error {
 		go kb.logStart(c)
 		_ = c.Notify(tele.Typing)
-		time.Sleep(1 * time.Second)
 		userName := c.Sender().FirstName
 		if userName == "" {
 			userName = "friend"
@@ -177,6 +175,23 @@ func (kb *KavyaBot) registerHandlers() {
 		greeting := fmt.Sprintf("hey %s what's up", ai.SanitizeText(userName))
 		_ = kb.store.SaveMessage(c.Chat().ID, "assistant", greeting)
 		return c.Send(greeting)
+	})
+
+	kb.teleBot.Handle("/besties", func(c tele.Context) error {
+		list, err := kb.store.GetBesties(c.Chat().ID, 10)
+		if err != nil || len(list) == 0 {
+			return c.Send("Abhi tak kisi ki bestie stats nahi bani — roz baatein karo!")
+		}
+		var sb strings.Builder
+		sb.WriteString("💖 *Ayra Bestie List*\n\n")
+		for i, b := range list {
+			name := b.UserName
+			if name == "" {
+				name = fmt.Sprintf("User %d", b.UserID)
+			}
+			sb.WriteString(fmt.Sprintf("%d. *%s* — %d chats | %d pts ✨\n", i+1, name, b.TotalChats, b.Points))
+		}
+		return c.Send(sb.String(), tele.ModeMarkdown)
 	})
 
 	kb.teleBot.Handle("/coins", func(c tele.Context) error {
@@ -190,7 +205,7 @@ func (kb *KavyaBot) registerHandlers() {
 	kb.teleBot.Handle("/leaderboard", func(c tele.Context) error {
 		entries, err := kb.gamesStore.Leaderboard(c.Chat().ID, 10)
 		if err != nil || len(entries) == 0 {
-			return c.Send("Abhi tak koi coins nahi kamaya — games khelo! /truthdare /quiz /tictactoe")
+			return c.Send("Abhi tak koi coins nahi kamaya — games khelo! /truthdare /quiz /tictactoe /snake")
 		}
 		text := "🏆 Leaderboard:\n"
 		for i, e := range entries {
@@ -200,7 +215,7 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle("/games", func(c tele.Context) error {
-		return c.Send("Available games:\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/coins — your balance\n/leaderboard — top coin earners")
+		return c.Send("Available games:\n/snake — Snake & Ladder (2+ players)\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/besties — Ayra Bestie List\n/coins — your balance\n/leaderboard — top coin earners")
 	})
 
 	kb.teleBot.Handle("/reset", func(c tele.Context) error {
@@ -219,7 +234,8 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		kb.burst.AddMessage(c, c.Text())
+		senderName := displaySenderName(c)
+		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: %s", senderName, c.Text()))
 		return nil
 	})
 
@@ -227,10 +243,23 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		cats := []string{"love", "laughing", "playful", "cool", "blushing", "greeting"}
+		stk := c.Message().Sticker
+		senderName := displaySenderName(c)
+		if stk != nil {
+			info := "[user sent a sticker"
+			if stk.Emoji != "" {
+				info += fmt.Sprintf(" with emoji %s", stk.Emoji)
+			}
+			if stk.SetName != "" {
+				info += fmt.Sprintf(" from pack %s", stk.SetName)
+			}
+			info += "]"
+			kb.burst.AddMessage(c, fmt.Sprintf("[%s]: %s", senderName, info))
+		}
+		cats := []string{"love", "laughing", "playful", "cool", "blushing", "greeting", "cry"}
 		reply := &tele.Sticker{File: tele.File{FileID: stickers.GetStickerForCategory(cats[rand.Intn(len(cats))])}}
-		if reply.FileID == "" {
-			reply.File = c.Message().Sticker.File // send the same one back
+		if reply.FileID == "" && stk != nil {
+			reply.File = stk.File
 		}
 		return c.Reply(reply)
 	})
@@ -258,7 +287,7 @@ func (kb *KavyaBot) registerHandlers() {
 			return c.Reply("couldn't read that photo")
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		visionDesc, err := kb.aiClient.DescribeImage(ctx, photoBytes)
@@ -267,12 +296,13 @@ func (kb *KavyaBot) registerHandlers() {
 			visionDesc = "an image"
 		}
 
+		senderName := displaySenderName(c)
 		caption := c.Message().Caption
 		var userPrompt string
 		if caption != "" {
-			userPrompt = fmt.Sprintf("[user sent a photo showing: %s with caption: '%s']", visionDesc, caption)
+			userPrompt = fmt.Sprintf("[%s]: [sent a photo showing: %s with caption: '%s']", senderName, visionDesc, caption)
 		} else {
-			userPrompt = fmt.Sprintf("[user sent a photo showing: %s]", visionDesc)
+			userPrompt = fmt.Sprintf("[%s]: [sent a photo showing: %s]", senderName, visionDesc)
 		}
 
 		kb.burst.AddMessage(c, userPrompt)
@@ -283,7 +313,24 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		kb.burst.AddMessage(c, "[user sent a GIF/animation]")
+		senderName := displaySenderName(c)
+		anim := c.Message().Animation
+		if anim != nil && anim.Thumbnail != nil {
+			if rc, err := kb.teleBot.File(&anim.Thumbnail.File); err == nil {
+				thumbBytes, readErr := io.ReadAll(rc)
+				rc.Close()
+				if readErr == nil && len(thumbBytes) > 0 {
+					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+					desc, err := kb.aiClient.DescribeImage(ctx, thumbBytes)
+					cancel()
+					if err == nil && strings.TrimSpace(desc) != "" {
+						kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a GIF showing: %s]", senderName, desc))
+						return nil
+					}
+				}
+			}
+		}
+		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a GIF/animation]", senderName))
 		return nil
 	})
 
@@ -291,7 +338,7 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		kb.burst.AddMessage(c, "[user sent a voice note]")
+		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a voice note]", displaySenderName(c)))
 		return nil
 	})
 
@@ -299,7 +346,7 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		kb.burst.AddMessage(c, "[user sent a video]")
+		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a video]", displaySenderName(c)))
 		return nil
 	})
 
@@ -312,14 +359,24 @@ func (kb *KavyaBot) registerHandlers() {
 		if doc != nil && doc.FileName != "" {
 			fileName = doc.FileName
 		}
-		kb.burst.AddMessage(c, fmt.Sprintf("[user sent a document: %s]", fileName))
+		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a document: %s]", displaySenderName(c), fileName))
 		return nil
 	})
 }
 
-// fallbackLines are shown only when the AI call itself fails (network error,
-// or a Groq rate limit that survived the retries in ai/groq.go). Varied so a
-// rough patch doesn't look like the bot repeating one dead line over and over.
+func displaySenderName(c tele.Context) string {
+	if c == nil || c.Sender() == nil {
+		return "User"
+	}
+	if strings.TrimSpace(c.Sender().FirstName) != "" {
+		return strings.TrimSpace(c.Sender().FirstName)
+	}
+	if strings.TrimSpace(c.Sender().Username) != "" {
+		return strings.TrimSpace(c.Sender().Username)
+	}
+	return fmt.Sprintf("User%d", c.Sender().ID)
+}
+
 var fallbackLines = []string{
 	"ek sec ruk, mera dimag hang hogya 😭",
 	"arre yrr signal udd gya mera bol fir se?",
@@ -333,20 +390,25 @@ func randomFallbackLine() string {
 }
 
 func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText string) {
+	if c == nil || c.Chat() == nil || c.Sender() == nil {
+		return
+	}
 	chatID := c.Chat().ID
 	msgID := c.Message().ID
-	userName := c.Sender().FirstName
-	if userName == "" {
-		userName = c.Sender().Username
-	}
+	userID := c.Sender().ID
+	userName := displaySenderName(c)
 
 	_ = c.Notify(tele.Typing)
 
 	typingDuration := time.Duration(kb.cfg.TypingDelaySec * float64(time.Second))
+	if typingDuration > 400*time.Millisecond {
+		typingDuration = 250 * time.Millisecond
+	}
 	if typingDuration > 0 {
 		time.Sleep(typingDuration)
 	}
 
+	stats, _ := kb.store.RecordUserChat(chatID, userID, userName, 2)
 	_ = kb.store.SaveMessage(chatID, "user", aggregatedText)
 
 	if greetings[plain(aggregatedText)] {
@@ -358,10 +420,23 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 
-	systemPrompt := ai.BuildSystemPrompt(kb.cfg.BotName, userName) + userNote(c.Sender().ID)
+	systemPrompt := ai.BuildSystemPrompt(kb.cfg.BotName, userName) + userNote(userID)
+	if stats != nil {
+		systemPrompt += fmt.Sprintf("\nCurrent chatter stats for %s: total chats = %d, points = %d. If they chat regularly, keep their vibe warm and use cute nicknames naturally without any command.", userName, stats.TotalChats, stats.Points)
+	}
+	if c.Message().ReplyTo != nil && c.Message().ReplyTo.Sender != nil {
+		repName := c.Message().ReplyTo.Sender.FirstName
+		if repName == "" {
+			repName = c.Message().ReplyTo.Sender.Username
+		}
+		if repName != "" {
+			systemPrompt += fmt.Sprintf("\nNote: %s is replying to %s's message.", userName, repName)
+		}
+	}
+
 	chatHist, err := kb.store.GetHistory(chatID, kb.cfg.HistoryLimit)
 	if err != nil {
 		log.Printf("Error retrieving chat history: %v", err)
@@ -384,7 +459,6 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 		log.Printf("Error sending text reply: %v", err)
 	}
 
-	// a reaction only now and then, and always along with the text
 	if aiResp.ReactionEmoji != "" && aiResp.ReactionEmoji != "no_reaction" && rand.Intn(5) == 0 {
 		go kb.sendReaction(chatID, msgID, aiResp.ReactionEmoji)
 	}
