@@ -2,15 +2,16 @@ package stickers
 
 import (
 	"math/rand"
+	"sync"
 	"time"
 )
 
-// StickerCategories maps human emotion categories to verified Telegram sticker file_ids
+// StickerCategories maps human emotion categories to Telegram sticker file_ids.
+// Add new file_ids from https://t.me/addstickers/AyrachtbotCryBaby into "cry" / "crying".
 var StickerCategories = map[string][]string{
 	"agreement": {
 		"CAACAgUAAxUAAWleQX_Yo6YeVKhybdQnHawUvD8bAAL_FwAClRIIVH5ZppESLlMKHgQ",
 		"CAACAgUAAxUAAWleQYD9qcaf9wABWFCseb0WUIELsAACVxMAAqG1uFTwh9apWXkXYh4E",
-		"CAACAgUAAxUAAWleQYBdGk9KGRLUdi71f8iJ146xAAJBFAACiWLBVJcLk2OV1wyGHgQ",
 		"CAACAgUAAxUAAWleQYBdGk9KGRLUdi71f8iJ146xAAJBFAACiWLBVJcLk2OV1wyGHgQ",
 		"CAACAgUAAxUAAWleQYDduc7SZlrgj8PLJyfggsYrAAIyEwACq3HBVdQPnLReflINHgQ",
 		"CAACAgUAAxkBAAIHoGq31N4E3_y7jswiBnFY785P6P3gAAL1HQACyS_hVUnH_ZZ_S2mNHgQ",
@@ -22,11 +23,6 @@ var StickerCategories = map[string][]string{
 		"CAACAgUAAxUAAWleQX91tQQbid6L10b1GPj8i1LpAAKGFQADWIlWu0Y7sW8Gu-keBA",
 		"CAACAgUAAxUAAWleQYDd-cK5hyMvHYo9erf4qEeMAAIIFQACOfkIV-_3KAzOwONRHgQ",
 		"CAACAgUAAxUAAWleQYADVpxTvY5eHrJ6RSNlBFzjAAIBFgAClrvBVCuKtM2kllLPHgQ",
-		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
-		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
-		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
-		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
-		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
 		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
 		"CAACAgUAAxUAAWleQYCyxqnrkkhx52jOcsX5mklFAAL9EwACCk0QVWsu9YjMw5UQHgQ",
 		"CAACAgUAAxUAAWleQYBb3ot8Jppyu0UjtKzSHMthAAIMHAACcP8JVSJPHpCyH6UkHgQ",
@@ -69,6 +65,21 @@ var StickerCategories = map[string][]string{
 		"CAACAgUAAxUAAWleQYBQTWDLEnl2NIRUsuyUfqYbAAK-EwAC4pK5VJxyrXT6TUOWHgQ",
 		"CAACAgUAAxUAAWleQYCvZkTY3wW28i501YxBl072AAK_FQACPC0RVeVmXDTDg27jHgQ",
 	},
+	"cry": {
+		// Paste file_ids from https://t.me/addstickers/AyrachtbotCryBaby below:
+		"CAACAgUAAxUAAWleQX9VFYhRwvFjqzECTXKWISHbAAKrCQAC7LQpVkrX2xTm4eKQHgQ",
+		"CAACAgUAAxUAAWleQX8PuMVxmv1Y5ImLJgvZE_MkAALlEQACNQ15VYYhLapldtFiHgQ",
+		"CAACAgUAAxUAAWleQX-E7Izuk6Jc_hC_eQwwSOMLAAKSDwAC1XngVgABgaKMIwM5GR4E",
+		"CAACAgUAAxUAAWleQX_79g5LUv4olaR3h2hFldHGAALTFwAC3F7gVRZr1LNyaSpqHgQ",
+		"CAACAgUAAxUAAWleQX-gYpczt5t5vtjDp9_KpZmDAAL5KgACUOqAVxOkmqSSBYoeHgQ",
+		"CAACAgUAAxUAAWleQX_bJCI89x2L30ZQsFiRg-K8AAJpGAAC2-uJVDPR1Y-IdT7SHgQ",
+		"CAACAgUAAxUAAWleQYALuIA4qQK6o3w6eA8N_BowAAL7DwACoCMJV3KiLj6miis1HgQ",
+		"CAACAgUAAxUAAWleQYA8lZd1ubTTX5spA37X7wAB9wACaRAAAjpbyVcVU1wFkBh5vh4E",
+		"CAACAgUAAxUAAWleQYCNXopvIl3MKlpYuktUrqzFAAIvEwAC9j_BVDwL3WCSeZDLHgQ",
+		"CAACAgUAAxUAAWleQYCVMDLz2k0EEOLQjbuF-QfUAALlEgACpim4VKYqZEMJdTOyHgQ",
+		"CAACAgUAAxUAAWleQYCkKijLNqquu1RWfN0TOu2rAAIRFQACrdy5VNj5w91v7LMcHgQ",
+		"CAACAgUAAxUAAWleQYDzAVLaVWVdCcupg2PR0OoYAAIvGQACb6AJVWDIls3y1OXsHgQ",
+	},
 	"crying": {
 		"CAACAgUAAxUAAWleQX9VFYhRwvFjqzECTXKWISHbAAKrCQAC7LQpVkrX2xTm4eKQHgQ",
 		"CAACAgUAAxUAAWleQX8PuMVxmv1Y5ImLJgvZE_MkAALlEQACNQ15VYYhLapldtFiHgQ",
@@ -109,20 +120,11 @@ var StickerCategories = map[string][]string{
 		"CAACAgUAAxUAAWleQYBGFK7X7AyUMziPDL4iy46FAAK_DgACXoFxVKHE1hdV8uFzHgQ",
 		"CAACAgUAAxUAAWleQYAOkfIIKuVWHrL7i1RsS24-AAJWFwACT_PBVF3H8TrXdLyIHgQ",
 		"CAACAgUAAxUAAWleQYD7dkhlcNnXIxDNnXjOXIpyAAIfFAACR6S5VGvV8aAwYKB3HgQ",
-		"CAACAgUAAxUAAWleQYD7dkhlcNnXIxDNnXjOXIpyAAIfFAACR6S5VGvV8aAwYKB3HgQ",
-		"CAACAgUAAxUAAWleQYD7dkhlcNnXIxDNnXjOXIpyAAIfFAACR6S5VGvV8aAwYKB3HgQ",
-		"CAACAgUAAxUAAWleQYD7dkhlcNnXIxDNnXjOXIpyAAIfFAACR6S5VGvV8aAwYKB3HgQ",
-		"CAACAgUAAxUAAWleQYD7dkhlcNnXIxDNnXjOXIpyAAIfFAACR6S5VGvV8aAwYKB3HgQ",
 	},
 	"love": {
 		"CAACAgUAAxUAAWleQX5jnNFel8ytCn21_KvOyW_LAAL_DAACV9SpVTR0h7EtCD89HgQ",
 		"CAACAgUAAxUAAWleQX75QV-2iHwz8977XWtuwiIxAAIPDgACpduoVUwVIfL25TOgHgQ",
 		"CAACAgUAAxUAAWleQX-iu-FWmdDaOuiqMVQeuR9SAAJvGwACLex4VGfyYI9GdeTCHgQ",
-		"CAACAgUAAxUAAWleQX_2UmVx-Cp3R0HFEFsFn7PNAAKMGAACHNaQVIOriyZB0KyKHgQ",
-		"CAACAgUAAxUAAWleQX_2UmVx-Cp3R0HFEFsFn7PNAAKMGAACHNaQVIOriyZB0KyKHgQ",
-		"CAACAgUAAxUAAWleQX_2UmVx-Cp3R0HFEFsFn7PNAAKMGAACHNaQVIOriyZB0KyKHgQ",
-		"CAACAgUAAxUAAWleQX_2UmVx-Cp3R0HFEFsFn7PNAAKMGAACHNaQVIOriyZB0KyKHgQ",
-		"CAACAgUAAxUAAWleQX_2UmVx-Cp3R0HFEFsFn7PNAAKMGAACHNaQVIOriyZB0KyKHgQ",
 		"CAACAgUAAxUAAWleQX_2UmVx-Cp3R0HFEFsFn7PNAAKMGAACHNaQVIOriyZB0KyKHgQ",
 		"CAACAgUAAxUAAWleQYDIov9pHOXNdL35t1mJNdQlAAJRDgACqswZVzoV8zZXmqRSHgQ",
 		"CAACAgUAAxUAAWleQYCZy1Lo-cyYpbi-XDmSX_cyAAKjEAAC1XHIV0s35U-dT00wHgQ",
@@ -155,9 +157,6 @@ var StickerCategories = map[string][]string{
 		"CAACAgUAAxUAAWleQYBoXEe9RiBVF9gIsBZliXs0AAJfEwACoNHwVtPVhCPUkDf3HgQ",
 		"CAACAgUAAxUAAWleQYBvQ6KBKaRGz4BnVSJQ5YgoAAJoFgACCAnxVqjO5l7F6AqGHgQ",
 		"CAACAgUAAxUAAWleQYCbrxUTRYonXY5PQmsmqpY3AALLFQACHni4VKMCW9GaebBvHgQ",
-		"CAACAgUAAxUAAWleQYCkKijLNqquu1RWfN0TOu2rAAIRFQACrdy5VNj5w91v7LMcHgQ",
-		"CAACAgUAAxUAAWleQYCkKijLNqquu1RWfN0TOu2rAAIRFQACrdy5VNj5w91v7LMcHgQ",
-		"CAACAgUAAxUAAWleQYCkKijLNqquu1RWfN0TOu2rAAIRFQACrdy5VNj5w91v7LMcHgQ",
 		"CAACAgUAAxUAAWleQYCkKijLNqquu1RWfN0TOu2rAAIRFQACrdy5VNj5w91v7LMcHgQ",
 		"CAACAgUAAxUAAWleQYBJEINaxqeGGp5NkcZAERPDAAI2FQADxAlVxOF2wnL7-FgeBA",
 	},
@@ -200,16 +199,76 @@ var StickerCategories = map[string][]string{
 	},
 }
 
-var rng = rand.New(rand.NewSource(time.Now().UnixNano()))
+var (
+	rng         = rand.New(rand.NewSource(time.Now().UnixNano()))
+	recentMu    sync.Mutex
+	recentByCat = make(map[string][]string)
+)
 
-// GetStickerForCategory returns a random sticker file_id for the given category
+func dedupeIDs(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, id := range items {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// GetStickerForCategory returns a varied sticker file_id for the given category.
 func GetStickerForCategory(category string) string {
 	if category == "" || category == "no_sticker" {
 		return ""
 	}
-	stickers, exists := StickerCategories[category]
-	if !exists || len(stickers) == 0 {
+	raw, exists := StickerCategories[category]
+	if !exists || len(raw) == 0 {
 		return ""
 	}
-	return stickers[rng.Intn(len(stickers))]
+	pool := dedupeIDs(raw)
+	if len(pool) == 0 {
+		return ""
+	}
+	if len(pool) == 1 {
+		return pool[0]
+	}
+
+	recentMu.Lock()
+	defer recentMu.Unlock()
+
+	recent := recentByCat[category]
+	candidates := make([]string, 0, len(pool))
+	for _, id := range pool {
+		skip := false
+		for _, r := range recent {
+			if r == id {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
+		candidates = pool
+		recent = nil
+	}
+
+	chosen := candidates[rng.Intn(len(candidates))]
+	recent = append(recent, chosen)
+	maxKeep := len(pool) / 2
+	if maxKeep < 1 {
+		maxKeep = 1
+	}
+	if len(recent) > maxKeep {
+		recent = recent[len(recent)-maxKeep:]
+	}
+	recentByCat[category] = recent
+	return chosen
 }
