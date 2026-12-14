@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	groqCompletionsURL      = "https://api.groq.com/openai/v1/chat/completions"
-	geminiCompletionsURL    = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-	anthropicMessagesURL    = "https://api.anthropic.com/v1/messages"
-	cloudflareRunURLFmt     = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s"
+	groqCompletionsURL   = "https://api.groq.com/openai/v1/chat/completions"
+	geminiCompletionsURL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+	anthropicMessagesURL = "https://api.anthropic.com/v1/messages"
+	cloudflareRunURLFmt  = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s"
 )
 
 type Message struct {
@@ -89,7 +89,7 @@ func NewGroqClient(apiKey, model, visionModel string) *GroqClient {
 		groqKeys:    parseKeys(apiKey),
 		model:       model,
 		visionModel: visionModel,
-		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		httpClient:  &http.Client{Timeout: 18 * time.Second},
 	}
 }
 
@@ -305,7 +305,7 @@ func (g *GroqClient) cloudflareReply(ctx context.Context, messages []Message) (s
 }
 
 func (g *GroqClient) doWithRetry(ctx context.Context, bodyBytes []byte) ([]byte, int, error) {
-	const maxAttempts = 3
+	const maxAttempts = 2
 	var lastBody []byte
 	var lastStatus int
 
@@ -356,15 +356,15 @@ func (g *GroqClient) doWithRetry(ctx context.Context, bodyBytes []byte) ([]byte,
 func retryWait(retryAfter string, attempt int) time.Duration {
 	if retryAfter != "" {
 		if secs, err := time.ParseDuration(retryAfter + "s"); err == nil && secs > 0 {
-			if secs > 5*time.Second {
-				return 5 * time.Second
+			if secs > 2500*time.Millisecond {
+				return 2500 * time.Millisecond
 			}
 			return secs
 		}
 	}
-	wait := time.Duration(800*(attempt+1)) * time.Millisecond
-	if wait > 5*time.Second {
-		wait = 5 * time.Second
+	wait := time.Duration(500*(attempt+1)) * time.Millisecond
+	if wait > 2500*time.Millisecond {
+		wait = 2500 * time.Millisecond
 	}
 	return wait
 }
@@ -508,77 +508,88 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 }
 
 func (g *GroqClient) DescribeImage(ctx context.Context, imageData []byte) (string, error) {
-	visionKey := nextKey(g.groqKeys, &g.groqIdx)
-	if visionKey == "" {
-		return "", fmt.Errorf("no groq API key configured for vision")
-	}
-
 	b64Image := base64.StdEncoding.EncodeToString(imageData)
 	dataURL := fmt.Sprintf("data:image/jpeg;base64,%s", b64Image)
+	promptText := "Describe what is visible in this image in 1 brief, natural sentence like a human friend glancing at it."
 
-	messages := []map[string]interface{}{
-		{
-			"role": "user",
-			"content": []map[string]interface{}{
+	if len(g.groqKeys) > 0 {
+		visionKey := nextKey(g.groqKeys, &g.groqIdx)
+		payload := map[string]interface{}{
+			"model": g.visionModel,
+			"messages": []map[string]interface{}{
 				{
-					"type": "text",
-					"text": "Describe what is visible in this image in 1 brief, natural sentence like a human friend glancing at it.",
-				},
-				{
-					"type": "image_url",
-					"image_url": map[string]string{
-						"url": dataURL,
+					"role": "user",
+					"content": []map[string]interface{}{
+						{"type": "text", "text": promptText},
+						{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
 					},
 				},
 			},
-		},
+			"temperature": 0.5,
+			"max_tokens":  150,
+		}
+		if bodyBytes, err := json.Marshal(payload); err == nil {
+			if req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes)); err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+visionKey)
+				if resp, err := g.httpClient.Do(req); err == nil {
+					respBytes, _ := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						var groqResp struct {
+							Choices []struct {
+								Message struct {
+									Content string `json:"content"`
+								} `json:"message"`
+							} `json:"choices"`
+						}
+						if json.Unmarshal(respBytes, &groqResp) == nil && len(groqResp.Choices) > 0 && groqResp.Choices[0].Message.Content != "" {
+							return groqResp.Choices[0].Message.Content, nil
+						}
+					}
+				}
+			}
+		}
 	}
 
-	payload := map[string]interface{}{
-		"model":       g.visionModel,
-		"messages":    messages,
-		"temperature": 0.5,
-		"max_tokens":  150,
+	if len(g.geminiKeys) > 0 {
+		gemKey := nextKey(g.geminiKeys, &g.geminiIdx)
+		payload := map[string]interface{}{
+			"model": g.geminiModel,
+			"messages": []map[string]interface{}{
+				{
+					"role": "user",
+					"content": []map[string]interface{}{
+						{"type": "text", "text": promptText},
+						{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
+					},
+				},
+			},
+			"max_tokens": 150,
+		}
+		if bodyBytes, err := json.Marshal(payload); err == nil {
+			if req, err := http.NewRequestWithContext(ctx, "POST", geminiCompletionsURL, bytes.NewReader(bodyBytes)); err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+gemKey)
+				if resp, err := g.httpClient.Do(req); err == nil {
+					respBytes, _ := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						var gemResp struct {
+							Choices []struct {
+								Message struct {
+									Content string `json:"content"`
+								} `json:"message"`
+							} `json:"choices"`
+						}
+						if json.Unmarshal(respBytes, &gemResp) == nil && len(gemResp.Choices) > 0 && gemResp.Choices[0].Message.Content != "" {
+							return gemResp.Choices[0].Message.Content, nil
+						}
+					}
+				}
+			}
+		}
 	}
 
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+visionKey)
-
-	resp, err := g.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-
-	var groqResp struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-
-	if err := json.Unmarshal(respBytes, &groqResp); err != nil {
-		return "", err
-	}
-
-	if len(groqResp.Choices) == 0 {
-		return "", fmt.Errorf("no vision choices returned")
-	}
-
-	return groqResp.Choices[0].Message.Content, nil
+	return "", fmt.Errorf("no vision choices returned")
 }
