@@ -9,13 +9,16 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	groqCompletionsURL   = "https://api.groq.com/openai/v1/chat/completions"
-	geminiCompletionsURL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-	cloudflareRunURLFmt  = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s"
+	groqCompletionsURL      = "https://api.groq.com/openai/v1/chat/completions"
+	geminiCompletionsURL    = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+	anthropicMessagesURL    = "https://api.anthropic.com/v1/messages"
+	cloudflareRunURLFmt     = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/%s"
 )
 
 type Message struct {
@@ -42,32 +45,200 @@ type ResponseFormatArgs struct {
 }
 
 type GroqClient struct {
-	apiKey      string
+	groqKeys    []string
+	groqIdx     atomic.Uint64
 	model       string
 	visionModel string
 	httpClient  *http.Client
-	geminiKey   string
+
+	geminiKeys  []string
+	geminiIdx   atomic.Uint64
 	geminiModel string
+
+	anthropicKeys  []string
+	anthropicIdx   atomic.Uint64
+	anthropicModel string
 
 	cfAccountID string
 	cfAPIToken  string
 	cfModel     string
 }
 
-// SetGeminiFallback is used for text replies when Groq fails or hits its limit.
+func parseKeys(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		k := strings.TrimSpace(p)
+		if k != "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func nextKey(keys []string, counter *atomic.Uint64) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	idx := counter.Add(1) - 1
+	return keys[idx%uint64(len(keys))]
+}
+
+func NewGroqClient(apiKey, model, visionModel string) *GroqClient {
+	return &GroqClient{
+		groqKeys:    parseKeys(apiKey),
+		model:       model,
+		visionModel: visionModel,
+		httpClient:  &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
 func (g *GroqClient) SetGeminiFallback(key, model string) {
-	g.geminiKey = key
+	g.geminiKeys = parseKeys(key)
 	g.geminiModel = model
 }
 
-// SetCloudflareFallback is the 3rd-line fallback, tried only when both Groq
-// and Gemini fail. Uses Cloudflare Workers AI's REST API (not Anthropic's
-// Claude API, despite the model name containing "ai" providers — this is
-// Cloudflare's own hosted-model product).
+func (g *GroqClient) SetAnthropicFallback(key, model string) {
+	g.anthropicKeys = parseKeys(key)
+	g.anthropicModel = model
+}
+
 func (g *GroqClient) SetCloudflareFallback(accountID, apiToken, model string) {
 	g.cfAccountID = accountID
 	g.cfAPIToken = apiToken
+	if strings.TrimSpace(model) == "" || strings.Contains(model, "deepseek-v4.1-flash-1017") {
+		model = "@cf/meta/llama-3.1-8b-instruct"
+	}
 	g.cfModel = model
+}
+
+func (g *GroqClient) geminiReply(ctx context.Context, messages []Message) (string, error) {
+	key := nextKey(g.geminiKeys, &g.geminiIdx)
+	if key == "" {
+		return "", fmt.Errorf("no gemini API key configured")
+	}
+
+	msgs := append([]Message{}, messages...)
+	msgs[0].Content += "\n\nNo tools are available now. Answer with only the short reply text."
+
+	body, err := json.Marshal(map[string]interface{}{"model": g.geminiModel, "messages": msgs})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", geminiCompletionsURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("gemini API error (%d): %s", resp.StatusCode, string(respBytes))
+	}
+
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return "", err
+	}
+	if len(out.Choices) == 0 {
+		return "", fmt.Errorf("no choices returned by gemini")
+	}
+	return out.Choices[0].Message.Content, nil
+}
+
+func (g *GroqClient) anthropicReply(ctx context.Context, messages []Message) (string, error) {
+	key := nextKey(g.anthropicKeys, &g.anthropicIdx)
+	if key == "" {
+		return "", fmt.Errorf("no anthropic API key configured")
+	}
+
+	var systemText string
+	chatMsgs := make([]map[string]string, 0, len(messages))
+	for _, m := range messages {
+		if m.Role == "system" {
+			if systemText != "" {
+				systemText += "\n\n"
+			}
+			systemText += m.Content
+			continue
+		}
+		role := m.Role
+		if role != "user" && role != "assistant" {
+			role = "user"
+		}
+		chatMsgs = append(chatMsgs, map[string]string{
+			"role":    role,
+			"content": m.Content,
+		})
+	}
+	if systemText != "" {
+		systemText += "\n\nNo tools are available now. Answer with only the short reply text."
+	}
+
+	payload := map[string]interface{}{
+		"model":      g.anthropicModel,
+		"max_tokens": 160,
+		"system":     systemText,
+		"messages":   chatMsgs,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", anthropicMessagesURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", key)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := g.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("anthropic API error (%d): %s", resp.StatusCode, string(respBytes))
+	}
+
+	var out struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return "", err
+	}
+	for _, block := range out.Content {
+		if block.Type == "text" && block.Text != "" {
+			return block.Text, nil
+		}
+	}
+	return "", fmt.Errorf("no text content returned by anthropic")
 }
 
 func (g *GroqClient) cloudflareReply(ctx context.Context, messages []Message) (string, error) {
@@ -101,10 +272,6 @@ func (g *GroqClient) cloudflareReply(ctx context.Context, messages []Message) (s
 		return "", fmt.Errorf("cloudflare workers AI error (%d): %s", resp.StatusCode, string(respBytes))
 	}
 
-	// Cloudflare Workers AI's response shape differs from the OpenAI-style
-	// ones above: {"result": {"response": "..."}, "success": true, ...}.
-	// Some chat models instead nest OpenAI-style choices under result, so we
-	// try both shapes before giving up.
 	var out struct {
 		Success bool `json:"success"`
 		Errors  []struct {
@@ -137,76 +304,23 @@ func (g *GroqClient) cloudflareReply(ctx context.Context, messages []Message) (s
 	return "", fmt.Errorf("no response text returned by cloudflare workers AI")
 }
 
-func (g *GroqClient) geminiReply(ctx context.Context, messages []Message) (string, error) {
-	msgs := append([]Message{}, messages...)
-	msgs[0].Content += "\n\nNo tools are available now. Answer with only the short reply text."
-
-	body, err := json.Marshal(map[string]interface{}{"model": g.geminiModel, "messages": msgs})
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", geminiCompletionsURL, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+g.geminiKey)
-
-	resp, err := g.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("gemini API error (%d): %s", resp.StatusCode, string(respBytes))
-	}
-
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(respBytes, &out); err != nil {
-		return "", err
-	}
-	if len(out.Choices) == 0 {
-		return "", fmt.Errorf("no choices returned by gemini")
-	}
-	return out.Choices[0].Message.Content, nil
-}
-
-func NewGroqClient(apiKey, model, visionModel string) *GroqClient {
-	return &GroqClient{
-		apiKey:      apiKey,
-		model:       model,
-		visionModel: visionModel,
-		httpClient:  &http.Client{Timeout: 30 * time.Second},
-	}
-}
-
-// doWithRetry posts the request body to Groq, retrying once or twice on a 429
-// rate-limit response. Groq's 429 body/headers say how long to wait; without
-// this, a single rate-limited moment (common on the free/on_demand tier) used
-// to surface immediately to the user as a broken, off-topic "mood off" reply.
 func (g *GroqClient) doWithRetry(ctx context.Context, bodyBytes []byte) ([]byte, int, error) {
 	const maxAttempts = 3
 	var lastBody []byte
 	var lastStatus int
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		apiKey := nextKey(g.groqKeys, &g.groqIdx)
+		if apiKey == "" {
+			return nil, 0, fmt.Errorf("no groq API key configured")
+		}
+
 		req, err := http.NewRequestWithContext(ctx, "POST", groqCompletionsURL, bytes.NewReader(bodyBytes))
 		if err != nil {
 			return nil, 0, fmt.Errorf("create request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+g.apiKey)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 
 		resp, err := g.httpClient.Do(req)
 		if err != nil {
@@ -239,10 +353,6 @@ func (g *GroqClient) doWithRetry(ctx context.Context, bodyBytes []byte) ([]byte,
 	return lastBody, lastStatus, nil
 }
 
-// retryWait figures out how long to back off before retrying a 429. It
-// prefers the server's own Retry-After header (Groq sends one), falling back
-// to a short exponential backoff, and never waits more than 5s so a rate
-// limit still fails fast rather than leaving the user hanging mid-chat.
 func retryWait(retryAfter string, attempt int) time.Duration {
 	if retryAfter != "" {
 		if secs, err := time.ParseDuration(retryAfter + "s"); err == nil && secs > 0 {
@@ -300,13 +410,8 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 		"tools":       []interface{}{toolSchema},
 		"tool_choice": map[string]interface{}{"type": "function", "function": map[string]interface{}{"name": "format_response"}},
 		"temperature": 0.65,
-		// Replies are 2-14 words plus a few short tool fields, so 160 tokens is
-		// plenty of headroom. Keeping this small matters: Groq's free/on_demand
-		// tier rate-limits on tokens-per-minute (OTPM), and the "requested"
-		// tokens counted against that limit scale with max_tokens, not just
-		// what's actually used. A smaller budget here means fewer 429s.
-		"max_tokens": 160,
-		"top_p":      1.0,
+		"max_tokens":  160,
+		"top_p":       1.0,
 	}
 
 	bodyBytes, err := json.Marshal(payload)
@@ -319,7 +424,7 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 		err = fmt.Errorf("groq API error (%d): %s", status, string(respBytes))
 	}
 	if err != nil {
-		if g.geminiKey != "" {
+		if len(g.geminiKeys) > 0 {
 			log.Printf("Groq failed, trying Gemini: %v", err)
 			text, gemErr := g.geminiReply(ctx, messages)
 			if gemErr == nil {
@@ -333,10 +438,24 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 			err = fmt.Errorf("%v; gemini fallback: %w", err, gemErr)
 		}
 
+		if len(g.anthropicKeys) > 0 {
+			log.Printf("Trying Anthropic Claude fallback: %v", err)
+			text, claudeErr := g.anthropicReply(ctx, messages)
+			if claudeErr == nil {
+				return &ResponseFormatArgs{
+					ReplyText:       SanitizeText(text),
+					ReactionEmoji:   "no_reaction",
+					StickerCategory: "no_sticker",
+					SendVoiceNote:   "no_voice",
+				}, nil
+			}
+			err = fmt.Errorf("%v; anthropic fallback: %w", err, claudeErr)
+		}
+
 		if g.cfAccountID == "" || g.cfAPIToken == "" {
 			return nil, err
 		}
-		log.Printf("Gemini also failed, trying Cloudflare Workers AI: %v", err)
+		log.Printf("Trying Cloudflare Workers AI fallback: %v", err)
 		text, cfErr := g.cloudflareReply(ctx, messages)
 		if cfErr != nil {
 			return nil, fmt.Errorf("%v; cloudflare fallback: %w", err, cfErr)
@@ -389,6 +508,11 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 }
 
 func (g *GroqClient) DescribeImage(ctx context.Context, imageData []byte) (string, error) {
+	visionKey := nextKey(g.groqKeys, &g.groqIdx)
+	if visionKey == "" {
+		return "", fmt.Errorf("no groq API key configured for vision")
+	}
+
 	b64Image := base64.StdEncoding.EncodeToString(imageData)
 	dataURL := fmt.Sprintf("data:image/jpeg;base64,%s", b64Image)
 
@@ -427,7 +551,7 @@ func (g *GroqClient) DescribeImage(ctx context.Context, imageData []byte) (strin
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+g.apiKey)
+	req.Header.Set("Authorization", "Bearer "+visionKey)
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
