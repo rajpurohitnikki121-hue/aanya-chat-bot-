@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	deadAfter  = 1 * time.Hour    // group counts as dead after this
+	deadAfter  = 1 * time.Hour
 	maxTags    = 5
 	floodCount = 6
 	floodSpan  = 8 * time.Second
@@ -25,8 +25,8 @@ type groupState struct {
 	members map[int64]string
 	lastMsg time.Time
 	revived bool
-	active  bool // dead-chat tagging, on unless an admin turns it off
-	protect bool // link and flood protection, off until an admin turns it on
+	active  bool
+	protect bool
 	recent  map[int64][]time.Time
 }
 
@@ -36,13 +36,11 @@ var (
 	ist     = time.FixedZone("IST", 19800)
 )
 
-// written without repeated letters, see plain()
 var greetings = map[string]bool{
 	"hi": true, "hy": true, "hey": true, "helo": true, "hlo": true,
 	"koi h": true, "koi hai": true, "wasup": true, "sup": true,
 }
 
-// plain turns "Hyyy 👋!!" into "hy": letters only, repeats removed.
 func plain(text string) string {
 	var out []rune
 	for _, r := range strings.ToLower(text) {
@@ -68,15 +66,15 @@ var reviveLines = []string{
 	"kaha gayab ho sb 👀",
 	"gc itna shant kyo h yrr 😭",
 	"aao aao bate kro ✨",
-	"koi truth or dare khelega? /truthdare",
+	"koi snake ya truth or dare khelega? /snake",
 	"quiz khele? /quiz 👀",
+	"wordle khele /new",
 }
 
 func isGroup(chat *tele.Chat) bool {
 	return chat != nil && (chat.Type == tele.ChatGroup || chat.Type == tele.ChatSuperGroup)
 }
 
-// stateOf must be called with groupMu held.
 func stateOf(chat *tele.Chat) *groupState {
 	g, ok := groups[chat.ID]
 	if !ok {
@@ -89,7 +87,7 @@ func stateOf(chat *tele.Chat) *groupState {
 func (kb *KavyaBot) isAdmin(chat *tele.Chat, user *tele.User) bool {
 	m, err := kb.teleBot.ChatMemberOf(chat, user)
 	if err != nil {
-		return true // if unsure, do not delete
+		return true
 	}
 	return m.Role == tele.Creator || m.Role == tele.Administrator
 }
@@ -105,7 +103,6 @@ func hasLink(m *tele.Message) bool {
 	return false
 }
 
-// groupGuard sees every group message before the normal handlers do.
 func (kb *KavyaBot) groupGuard(next tele.HandlerFunc) tele.HandlerFunc {
 	return func(c tele.Context) error {
 		m := c.Message()
@@ -185,7 +182,6 @@ func (kb *KavyaBot) registerGroupFeatures() {
 	go kb.reviveLoop()
 }
 
-// reviveLoop tags a few recent chatters once when a group goes quiet.
 func (kb *KavyaBot) reviveLoop() {
 	for range time.Tick(5 * time.Minute) {
 		if h := time.Now().In(ist).Hour(); h < 10 || h >= 22 {
@@ -204,7 +200,7 @@ func (kb *KavyaBot) reviveLoop() {
 				continue
 			}
 			var tags []string
-			for id, name := range g.members { // map order is random
+			for id, name := range g.members {
 				tags = append(tags, fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, id, html.EscapeString(name)))
 				if len(tags) == maxTags {
 					break
