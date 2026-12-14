@@ -312,7 +312,6 @@ func handleSnakeLeave(c tele.Context) error {
 		return c.Respond(&tele.CallbackResponse{Text: "Tum lobby mein nahi ho"})
 	}
 
-	oldBoard := g.BoardMsg
 	g.Players = append(g.Players[:idx], g.Players[idx+1:]...)
 	if len(g.Players) == 0 {
 		allMsgs := append([]*tele.Message{}, g.GameMsgs...)
@@ -320,11 +319,11 @@ func handleSnakeLeave(c tele.Context) error {
 		snakeMu.Unlock()
 
 		_ = c.Respond(&tele.CallbackResponse{Text: "Lobby closed"})
-		sent, err := c.Bot().Send(c.Chat(), "🎲 Snake & Ladder lobby band ho gayi (koi player nahi bacha).")
-		_ = sent
+		err := c.Send("🎲 Snake & Ladder lobby band ho gayi (koi player nahi bacha).")
 		deleteMessagesList(c, allMsgs)
 		return err
 	}
+	oldBoard := g.BoardMsg
 	if g.TurnIdx >= len(g.Players) {
 		g.TurnIdx = 0
 	}
@@ -445,7 +444,7 @@ func handleSnakeRoll(c tele.Context, store *Store) error {
 			delete(snakeGames, chatID)
 			snakeMu.Unlock()
 
-			lbText := buildSnakeLeaderboard(c, store, chatID, winner, playersSnapshot)
+			lbText := buildSnakeLeaderboard(store, chatID, winner, playersSnapshot)
 			err := c.Send(lbText)
 			deleteMessagesList(c, allMsgs)
 			return err
@@ -466,22 +465,22 @@ func handleSnakeRoll(c tele.Context, store *Store) error {
 	return sendNewBoardAfterOld(c, chatID, oldBoard, caption, imgBytes, snakeActiveMarkup())
 }
 
-func buildSnakeLeaderboard(c tele.Context, store *Store, chatID int64, winner *snakePlayer, players []*snakePlayer) string {
+func buildSnakeLeaderboard(store *Store, chatID int64, winner *snakePlayer, players []*snakePlayer) string {
 	type row struct {
 		p      *snakePlayer
 		won    bool
-		delta  int64
-		points int64
+		delta  int
+		points int
 	}
 
 	rows := make([]row, 0, len(players))
 	for _, p := range players {
 		isWin := winner != nil && p.ID == winner.ID
-		var delta int64 = -10
+		delta := -10
 		if isWin {
 			delta = 30
 		}
-		var bal int64
+		var bal int
 		if store != nil {
 			bal, _ = store.AddCoins(chatID, p.ID, p.Name, delta)
 		}
