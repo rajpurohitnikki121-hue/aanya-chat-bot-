@@ -105,6 +105,11 @@ var StickerCategories = map[string][]string{
 		"CAACAgUAAxUAAWleQYDxn0TcpE35P8REi9rp3NMnAALNDQACSm4JV8UN7-EeKr6QHgQ",
 		"CAACAgUAAxUAAWleQYBzkRgwgPbwyNhjS0XLEpcQAALKFAACZpkIVeuEolwBeEgAAR4E",
 	},
+	"kiss": {
+		// Paste cute/childish "kiss" sticker file_ids below (same way as
+		// described for "cry" above — forward each sticker to @userinfobot
+		// or use a short Telegram bot script to read its file_id).
+	},
 	"laughing": {
 		"CAACAgUAAxUAAWleQX5u9-S9WKFBLBJRq4bXZt9fAAKXDQACETypVQUOy-Hk79i0HgQ",
 		"CAACAgUAAxUAAWleQX9nNVcJOYufFnGkBSJqHDOQAAIcCwACBO8IVtJdWe0Um5czHgQ",
