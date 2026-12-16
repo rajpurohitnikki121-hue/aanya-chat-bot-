@@ -429,7 +429,7 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 			text, gemErr := g.geminiReply(ctx, messages)
 			if gemErr == nil {
 				return &ResponseFormatArgs{
-					ReplyText:       SanitizeText(text),
+					ReplyText:       SanitizeText(CleanModelText(text)),
 					ReactionEmoji:   "no_reaction",
 					StickerCategory: "no_sticker",
 					SendVoiceNote:   "no_voice",
@@ -443,7 +443,7 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 			text, claudeErr := g.anthropicReply(ctx, messages)
 			if claudeErr == nil {
 				return &ResponseFormatArgs{
-					ReplyText:       SanitizeText(text),
+					ReplyText:       SanitizeText(CleanModelText(text)),
 					ReactionEmoji:   "no_reaction",
 					StickerCategory: "no_sticker",
 					SendVoiceNote:   "no_voice",
@@ -496,12 +496,12 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 	if len(choice.ToolCalls) > 0 {
 		argsStr := choice.ToolCalls[0].Function.Arguments
 		if err := json.Unmarshal([]byte(argsStr), result); err != nil {
-			result.ReplyText = SanitizeText(choice.Content)
+			result.ReplyText = SanitizeText(CleanModelText(choice.Content))
 		} else {
 			result.ReplyText = SanitizeText(result.ReplyText)
 		}
 	} else {
-		result.ReplyText = SanitizeText(choice.Content)
+		result.ReplyText = SanitizeText(CleanModelText(choice.Content))
 	}
 
 	return result, nil
