@@ -6,8 +6,33 @@ import (
 )
 
 var (
-	spaceRegex = regexp.MustCompile(`\s+`)
+	spaceRegex      = regexp.MustCompile(`\s+`)
+	replyTextRegex  = regexp.MustCompile(`"reply_text"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+	looksLikeToolJS = regexp.MustCompile(`"reply_text"\s*:`)
 )
+
+// CleanModelText guards against a fallback AI provider echoing the
+// format_response tool schema back as plain text instead of actually
+// calling the tool (seen from weaker fallback models). If the raw text
+// looks like that leaked JSON, it pulls just the reply_text value out
+// instead of showing the user raw/malformed JSON.
+func CleanModelText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return trimmed
+	}
+	if !looksLikeToolJS.MatchString(trimmed) {
+		return raw
+	}
+	if m := replyTextRegex.FindStringSubmatch(trimmed); len(m) == 2 {
+		unescaped := strings.ReplaceAll(m[1], `\"`, `"`)
+		unescaped = strings.ReplaceAll(unescaped, `\\`, `\`)
+		if unescaped != "" {
+			return unescaped
+		}
+	}
+	return ""
+}
 
 // SanitizeText cleans up output to match modern casual texting:
 // - Lowercases text for that relaxed Gen Z Telegram/WhatsApp vibe
