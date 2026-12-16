@@ -10,6 +10,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -136,8 +137,10 @@ func (kb *KavyaBot) addressed(c tele.Context) bool {
 			return false
 		}
 	}
-	return msg.Text != "" || msg.Sticker != nil
+	return msg.Text != ""
 }
+
+var kissRegex = regexp.MustCompile(`(?i)\bkiss\b|\bmuah+\b|\bkiss(es|ing)?\b|\bchumma\b|\bchu+mi\b`)
 
 var welcomeLines = []string{
 	"%s Sawagat h ✨",
@@ -177,7 +180,7 @@ func (kb *KavyaBot) registerHandlers() {
 		return c.Send(greeting)
 	})
 
-	kb.teleBot.Handle("/besties", func(c tele.Context) error {
+	bestiesHandler := func(c tele.Context) error {
 		list, err := kb.store.GetBesties(c.Chat().ID, 10)
 		if err != nil || len(list) == 0 {
 			return c.Send("Abhi tak kisi ki bestie stats nahi bani — roz baatein karo!")
@@ -192,7 +195,9 @@ func (kb *KavyaBot) registerHandlers() {
 			sb.WriteString(fmt.Sprintf("%d. *%s* — %d chats | %d pts ✨\n", i+1, name, b.TotalChats, b.Points))
 		}
 		return c.Send(sb.String(), tele.ModeMarkdown)
-	})
+	}
+	kb.teleBot.Handle("/besties", bestiesHandler)
+	kb.teleBot.Handle("/bestie", bestiesHandler)
 
 	kb.teleBot.Handle("/coins", func(c tele.Context) error {
 		balance, err := kb.gamesStore.GetBalance(c.Chat().ID, c.Sender().ID)
@@ -234,6 +239,11 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
+		if kissRegex.MatchString(c.Text()) {
+			if fileID := stickers.GetStickerForCategory("kiss"); fileID != "" {
+				return c.Reply(&tele.Sticker{File: tele.File{FileID: fileID}})
+			}
+		}
 		senderName := displaySenderName(c)
 		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: %s", senderName, c.Text()))
 		return nil
@@ -256,7 +266,7 @@ func (kb *KavyaBot) registerHandlers() {
 			info += "]"
 			kb.burst.AddMessage(c, fmt.Sprintf("[%s]: %s", senderName, info))
 		}
-		cats := []string{"love", "laughing", "playful", "cool", "blushing", "greeting", "cry"}
+		cats := []string{"love", "laughing", "playful", "cool", "blushing", "greeting", "cry", "agreement", "sassy", "celebrate", "shocked", "neutral", "thinking", "confused", "dismiss"}
 		reply := &tele.Sticker{File: tele.File{FileID: stickers.GetStickerForCategory(cats[rand.Intn(len(cats))])}}
 		if reply.FileID == "" && stk != nil {
 			reply.File = stk.File
@@ -410,6 +420,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 
 	stats, _ := kb.store.RecordUserChat(chatID, userID, userName, 2)
 	_ = kb.store.SaveMessage(chatID, "user", aggregatedText)
+	ai.RecordStyleSample(c.Sender().Username, aggregatedText)
 
 	if greetings[plain(aggregatedText)] {
 		line := greetReplies[rand.Intn(len(greetReplies))]
@@ -423,7 +434,7 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 
-	systemPrompt := ai.BuildSystemPrompt(kb.cfg.BotName, userName) + userNote(userID)
+	systemPrompt := ai.BuildSystemPrompt(kb.cfg.BotName, userName) + userNote(userID) + ai.StyleReferenceBlock()
 	if stats != nil {
 		systemPrompt += fmt.Sprintf("\nCurrent chatter stats for %s: total chats = %d, points = %d. If they chat regularly, keep their vibe warm and use cute nicknames naturally without any command.", userName, stats.TotalChats, stats.Points)
 	}
