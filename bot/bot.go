@@ -220,7 +220,7 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle("/games", func(c tele.Context) error {
-		return c.Send("Available games:\n/snake — Snake & Ladder (2+ players)\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/besties — Ayra Bestie List\n/coins — your balance\n/leaderboard — top coin earners")
+		return c.Send("Available games:\n/snake — Snake & Ladder (2+ players)\n/truthdare — Truth or Dare\n/quiz — Quiz/Trivia\n/tictactoe — Tic-Tac-Toe (1v1)\n/new, /new4, /new5, /new6 — Wordle (4/5/6 letter word guess)\n/wordleboard, /wordlescore — Wordle leaderboard\n/nickname — set/view your nickname\n/besties — Ayra Bestie List\n/coins — your balance\n/leaderboard — top coin earners")
 	})
 
 	kb.teleBot.Handle("/reset", func(c tele.Context) error {
