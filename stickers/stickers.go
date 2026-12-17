@@ -54,6 +54,14 @@ var StickerCategories = map[string][]string{
 		"CAACAgUAAxUAAWleQX8awFzAhDuSIyenxIdNJyxyAAKxGQACxdCZVJPFNZmHC146HgQ",
 		"CAACAgUAAxUAAWleQYBix2cm8tE1wBP9nwUGghW1AAJoEgACNNXxVkVjSe66ZIypHgQ",
 	},
+	"console": {
+		// Paste "stop crying / there there" comfort sticker file_ids here —
+		// used as a reply when someone sends YOU a crying sticker.
+	},
+	"smack": {
+		// Paste playful "mock hit / marne wali" sticker file_ids here —
+		// used as a reaction to a hug or a kiss sticker.
+	},
 	"cool": {
 		"CAACAgUAAxUAAWleQX73EsE9mvzb5KzeK-zaA3A2AAKhDwACIhKpVcs0MrOcycfBHgQ",
 		"CAACAgUAAxUAAWleQX_SZyRr1ELUDBt6ya3FsxikAAL9CgAChyYgVvq3kyZRLJz4HgQ",
