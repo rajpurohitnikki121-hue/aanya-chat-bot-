@@ -48,9 +48,10 @@ var (
 	maleGrammarRe   = regexp.MustCompile(`(?i)\b(?:kar\s+raha|ja\s+raha|aa\s+raha|so\s+raha|kha\s+raha|gya|gaya|tha|karta\s+hu|samjha|dekha|bhai|bro|ladka)\b`)
 	femaleGrammarRe = regexp.MustCompile(`(?i)\b(?:kar\s+rahi|ja\s+rahi|aa\s+rahi|so\s+rahi|kha\s+rahi|gyi|gayi|thi|karti\s+hu|krugi|karungi|bnugi|puchri|bhn|behen|didi|ladki)\b`)
 
-	cuteMaleNicks   = []string{"champu", "chhotu", "bubu", "laddoo"}
-	cuteFemaleNicks = []string{"cutu", "bubu", "laddoo", "doll"}
-	cuteNeutralNick = []string{"bubu", "laddoo", "cutu"}
+	cuteNickPool    = []string{"cutie", "cutu", "pokie", "dudu", "babu", "babe", "puku", "darlu"}
+	cuteMaleNicks   = cuteNickPool
+	cuteFemaleNicks = cuteNickPool
+	cuteNeutralNick = cuteNickPool
 )
 
 func (kb *KavyaBot) loadUsers() {
@@ -301,6 +302,25 @@ func (kb *KavyaBot) registerUserCommands() {
 			text += "\n\ngc list:\n• " + strings.Join(names, "\n• ")
 		}
 		return c.Send(text)
+	})
+
+	kb.teleBot.Handle("/nickname", func(c tele.Context) error {
+		arg := strings.TrimSpace(c.Message().Payload)
+		userMu.Lock()
+		defer userMu.Unlock()
+		p, _ := profileOf(c.Sender().ID, c.Sender().FirstName)
+		if arg == "" {
+			if p.Nick == "" {
+				return c.Reply("abhi tak koi nickname nahi h tumhara — set karne ke liye likho: /nickname <naam>")
+			}
+			return c.Reply(fmt.Sprintf("tumhara nickname: %q", p.Nick))
+		}
+		if r := []rune(arg); len(r) > 20 {
+			arg = string(r[:20])
+		}
+		p.Nick = arg
+		saveProfile(p)
+		return c.Reply(fmt.Sprintf("thik h ab se tumhe %q bulaungi 💕", p.Nick))
 	})
 
 	kb.teleBot.Handle("/forget", func(c tele.Context) error {
