@@ -171,6 +171,21 @@ func (kb *KavyaBot) registerHandlers() {
 	kb.teleBot.Handle("/start", func(c tele.Context) error {
 		go kb.logStart(c)
 		_ = c.Notify(tele.Typing)
+
+		if payload := strings.TrimSpace(c.Message().Payload); strings.HasPrefix(payload, "game_") {
+			gameCmds := map[string]string{
+				"game_wordle":    "/new",
+				"game_snake":     "/snake",
+				"game_truthdare": "/truthdare",
+				"game_quiz":      "/quiz",
+				"game_tictactoe": "/tictactoe",
+				"game_besties":   "/besties",
+			}
+			if cmd, ok := gameCmds[payload]; ok {
+				return c.Send(fmt.Sprintf("ayy ready to play? 🎮 type %s yaha to start!", cmd))
+			}
+		}
+
 		userName := c.Sender().FirstName
 		if userName == "" {
 			userName = "friend"
@@ -217,6 +232,40 @@ func (kb *KavyaBot) registerHandlers() {
 			text += fmt.Sprintf("%d. %s — %d 🪙\n", i+1, e.FirstName, e.Balance)
 		}
 		return c.Send(text)
+	})
+
+	kb.teleBot.Handle(tele.OnQuery, func(c tele.Context) error {
+		botUser := ""
+		if kb.teleBot.Me != nil {
+			botUser = kb.teleBot.Me.Username
+		}
+		type gameEntry struct {
+			title, desc, payload string
+		}
+		entries := []gameEntry{
+			{"🔤 Wordle", "Guess the hidden word — /new, /new4, /new5, /new6", "game_wordle"},
+			{"🐍 Snake & Ladder", "Classic board game with friends", "game_snake"},
+			{"❓ Truth or Dare", "Play Truth or Dare with Ayra too", "game_truthdare"},
+			{"🧠 Quiz", "Trivia questions, test your knowledge", "game_quiz"},
+			{"⭕ Tic-Tac-Toe", "Classic 1v1 Tic-Tac-Toe", "game_tictactoe"},
+			{"💖 Ayra Besties", "See who talks to Ayra the most", "game_besties"},
+		}
+		results := make(tele.Results, 0, len(entries))
+		for i, e := range entries {
+			r := &tele.ArticleResult{
+				Title:       e.title,
+				Description: e.desc,
+				Text:        fmt.Sprintf("%s\n\n👇 Tap below to play with Ayra", e.title),
+			}
+			if botUser != "" {
+				r.ReplyMarkup = &tele.ReplyMarkup{InlineKeyboard: [][]tele.InlineButton{
+					{{Text: "▶️ Play " + e.title, URL: fmt.Sprintf("https://t.me/%s?start=%s", botUser, e.payload)}},
+				}}
+			}
+			r.SetResultID(fmt.Sprintf("game_%d", i))
+			results = append(results, r)
+		}
+		return c.Answer(&tele.QueryResponse{Results: results, CacheTime: 30})
 	})
 
 	kb.teleBot.Handle("/games", func(c tele.Context) error {
@@ -348,7 +397,37 @@ func (kb *KavyaBot) registerHandlers() {
 		if !kb.addressed(c) {
 			return nil
 		}
-		kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a voice note]", displaySenderName(c)))
+		voice := c.Message().Voice
+		senderName := displaySenderName(c)
+		if voice == nil {
+			kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a voice note]", senderName))
+			return nil
+		}
+
+		_ = c.Notify(tele.Typing)
+		fileRC, err := kb.teleBot.File(&voice.File)
+		if err != nil {
+			log.Printf("Error downloading voice note: %v", err)
+			kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a voice note that couldn't be opened]", senderName))
+			return nil
+		}
+		defer fileRC.Close()
+
+		audioBytes, err := io.ReadAll(fileRC)
+		if err != nil {
+			log.Printf("Error reading voice bytes: %v", err)
+			kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a voice note that couldn't be read]", senderName))
+			return nil
+		}
+
+		text, err := ai.TranscribeAudio(kb.cfg.GroqAPIKey, audioBytes, "voice.ogg")
+		if err != nil || strings.TrimSpace(text) == "" {
+			log.Printf("Voice transcription error: %v", err)
+			kb.burst.AddMessage(c, fmt.Sprintf("[%s]: [sent a voice note that couldn't be understood]", senderName))
+			return nil
+		}
+
+		kb.burst.AddMessage(c, fmt.Sprintf("[%s] (said via voice note): %s", senderName, text))
 		return nil
 	})
 
@@ -472,6 +551,48 @@ func (kb *KavyaBot) handleAggregatedMessage(c tele.Context, aggregatedText strin
 
 	if aiResp.ReactionEmoji != "" && aiResp.ReactionEmoji != "no_reaction" && rand.Intn(5) == 0 {
 		go kb.sendReaction(chatID, msgID, aiResp.ReactionEmoji)
+	}
+
+	if voiceRequestRegex.MatchString(aggregatedText) {
+		go kb.sendVoiceReply(c, replyText)
+	}
+}
+
+var voiceRequestRegex = regexp.MustCompile(`(?i)voice\s*(me|note|msg|message)?\s*(bol|bhej|sun|send)|awaaz\s*me|\bvn\s*(bhej|send)|bol\s*ke\s*(bata|suna)`)
+
+// sendVoiceReply turns a reply into a spoken audio message (ElevenLabs
+// preferred for the custom voice, Gemini TTS as a fallback) and sends it
+// as an audio message alongside the text already sent.
+func (kb *KavyaBot) sendVoiceReply(c tele.Context, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	var audioBytes []byte
+	var err error
+	if kb.cfg.ElevenLabsAPIKey != "" && kb.cfg.ElevenLabsVoiceID != "" {
+		audioBytes, err = ai.GenerateElevenLabsTTS(ctx, kb.cfg.ElevenLabsAPIKey, kb.cfg.ElevenLabsVoiceID, text)
+	}
+	if (err != nil || len(audioBytes) == 0) && kb.cfg.GeminiAPIKey != "" {
+		if gemErr := func() error {
+			var e error
+			audioBytes, e = ai.GenerateTTS(ctx, strings.Split(kb.cfg.GeminiAPIKey, ",")[0], text)
+			return e
+		}(); gemErr != nil {
+			log.Printf("Voice reply TTS error: %v", gemErr)
+			return
+		}
+	}
+	if len(audioBytes) == 0 {
+		return
+	}
+
+	audio := &tele.Audio{File: tele.FromReader(bytes.NewReader(audioBytes))}
+	if err := c.Reply(audio); err != nil {
+		log.Printf("Error sending voice reply: %v", err)
 	}
 }
 
