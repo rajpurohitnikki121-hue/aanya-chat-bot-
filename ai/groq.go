@@ -461,7 +461,7 @@ func (g *GroqClient) GenerateResponse(ctx context.Context, systemPrompt string, 
 			return nil, fmt.Errorf("%v; cloudflare fallback: %w", err, cfErr)
 		}
 		return &ResponseFormatArgs{
-			ReplyText:       SanitizeText(text),
+			ReplyText:       SanitizeText(CleanModelText(text)),
 			ReactionEmoji:   "no_reaction",
 			StickerCategory: "no_sticker",
 			SendVoiceNote:   "no_voice",
