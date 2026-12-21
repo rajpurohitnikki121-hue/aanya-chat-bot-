@@ -75,9 +75,19 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 		store = sqliteStore
 	}
 
-	gamesStore, err := games.NewStore("data/games.db")
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize games store: %w", err)
+	var gamesStore *games.Store
+	if cfg.MongoURI != "" {
+		gamesStore, err = games.NewMongoStore(cfg.MongoURI, "kavya")
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize games mongo store: %w", err)
+		}
+		log.Println("Games store (coins/Wordle wins) using MongoDB — persists across redeploys")
+	} else {
+		gamesStore, err = games.NewStore("data/games.db")
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize games store: %w", err)
+		}
+		log.Println("Games store (coins/Wordle wins) using local SQLite — resets on redeploy without MONGO_URI")
 	}
 
 	kb := &KavyaBot{
@@ -196,12 +206,18 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	bestiesHandler := func(c tele.Context) error {
-		list, err := kb.store.GetBesties(c.Chat().ID, 10)
+		scopeID := int64(0) // 0 = global (all chats, all-time) — the default
+		title := "💖 *Ayra Besties — Globally (All Time)*\n\n"
+		if strings.Contains(strings.ToLower(c.Message().Payload), "here") {
+			scopeID = c.Chat().ID
+			title = "💖 *Ayra Besties — This Chat*\n\n"
+		}
+		list, err := kb.store.GetBesties(scopeID, 10)
 		if err != nil || len(list) == 0 {
 			return c.Send("Abhi tak kisi ki bestie stats nahi bani — roz baatein karo!")
 		}
 		var sb strings.Builder
-		sb.WriteString("💖 *Ayra Bestie List*\n\n")
+		sb.WriteString(title)
 		for i, b := range list {
 			name := b.UserName
 			if name == "" {
@@ -209,6 +225,7 @@ func (kb *KavyaBot) registerHandlers() {
 			}
 			sb.WriteString(fmt.Sprintf("%d. *%s* — %d chats | %d pts ✨\n", i+1, name, b.TotalChats, b.Points))
 		}
+		sb.WriteString("\n_Is chat ka alag se dekhna ho to: /besties here_")
 		return c.Send(sb.String(), tele.ModeMarkdown)
 	}
 	kb.teleBot.Handle("/besties", bestiesHandler)
@@ -223,14 +240,21 @@ func (kb *KavyaBot) registerHandlers() {
 	})
 
 	kb.teleBot.Handle("/leaderboard", func(c tele.Context) error {
-		entries, err := kb.gamesStore.Leaderboard(c.Chat().ID, 10)
+		scopeID := int64(0) // 0 = global (all chats, all-time) — the default
+		heading := "🏆 Leaderboard — Globally (All Time):\n"
+		if strings.Contains(strings.ToLower(c.Message().Payload), "here") {
+			scopeID = c.Chat().ID
+			heading = "🏆 Leaderboard — This Chat:\n"
+		}
+		entries, err := kb.gamesStore.Leaderboard(scopeID, 10)
 		if err != nil || len(entries) == 0 {
 			return c.Send("Abhi tak koi coins nahi kamaya — games khelo! /truthdare /quiz /tictactoe /snake")
 		}
-		text := "🏆 Leaderboard:\n"
+		text := heading
 		for i, e := range entries {
 			text += fmt.Sprintf("%d. %s — %d 🪙\n", i+1, e.FirstName, e.Balance)
 		}
+		text += "\nIs chat ka alag se dekhna ho to: /leaderboard here"
 		return c.Send(text)
 	})
 
