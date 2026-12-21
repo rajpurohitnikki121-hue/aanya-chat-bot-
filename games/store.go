@@ -1,14 +1,20 @@
 // Package games holds all the interactive group games (Truth or Dare, Quiz,
-// Tic-Tac-Toe) plus the shared coin economy they all pay into.
+// Tic-Tac-Toe, Wordle, Snake & Ladder) plus the shared coin economy they all
+// pay into.
 //
 // Game state (whose turn it is, current board, etc.) is kept in memory —
 // these are short-lived interactive sessions, not something that needs to
-// survive a restart. Coins/leaderboard DO persist, in their own small
-// SQLite file (separate from the main chat-history store so this package
-// doesn't need to care whether the main store is Mongo or SQLite).
+// survive a restart. Coins/leaderboard/Wordle wins DO need to persist.
+//
+// If a MongoDB URI is available (NewMongoStore), that's used so the data
+// survives Render redeploys. Otherwise it falls back to a small local
+// SQLite file (NewStore) — note that on most free hosts that file lives on
+// an ephemeral disk and gets wiped on every redeploy, so Mongo is strongly
+// preferred whenever it's configured.
 package games
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -16,12 +22,26 @@ import (
 	"sync"
 	"time"
 
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+
 	_ "modernc.org/sqlite"
 )
 
 type Store struct {
 	db *sql.DB
 	mu sync.Mutex
+
+	// Mongo mode: non-nil when this Store is backed by MongoDB instead of
+	// the local SQLite file.
+	client     *mongo.Client
+	coins      *mongo.Collection
+	wordleWins *mongo.Collection
+}
+
+func (s *Store) isMongo() bool {
+	return s.coins != nil
 }
 
 func NewStore(dbPath string) (*Store, error) {
@@ -64,13 +84,80 @@ func NewStore(dbPath string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// NewMongoStore backs the coin economy and Wordle wins with MongoDB
+// instead of a local SQLite file, so the data survives redeploys on hosts
+// with an ephemeral filesystem (like Render's free tier).
+func NewMongoStore(uri, dbName string) (*Store, error) {
+	if dbName == "" {
+		dbName = "kavya"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
+	if err != nil {
+		return nil, fmt.Errorf("games mongo connect error: %w", err)
+	}
+	if err := client.Ping(ctx, nil); err != nil {
+		_ = client.Disconnect(context.Background())
+		return nil, fmt.Errorf("games mongo ping error: %w", err)
+	}
+
+	database := client.Database(dbName)
+	coins := database.Collection("game_coins")
+	wordleWins := database.Collection("game_wordle_wins")
+
+	_, _ = coins.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "chat_id", Value: 1}, {Key: "user_id", Value: 1}},
+		Options: options.Index().SetUnique(true),
+	})
+	_, _ = wordleWins.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "chat_id", Value: 1}, {Key: "created_at", Value: 1}},
+	})
+	_, _ = wordleWins.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "created_at", Value: 1}},
+	})
+
+	return &Store{client: client, coins: coins, wordleWins: wordleWins}, nil
+}
+
 func (s *Store) Close() error {
+	if s.isMongo() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return s.client.Disconnect(ctx)
+	}
 	return s.db.Close()
+}
+
+type coinDoc struct {
+	ChatID    int64  `bson:"chat_id"`
+	UserID    int64  `bson:"user_id"`
+	FirstName string `bson:"first_name"`
+	Balance   int    `bson:"balance"`
 }
 
 // AddCoins credits (or debits, with a negative amount) a user's balance for
 // a chat, creating the row if needed, and returns the new balance.
 func (s *Store) AddCoins(chatID, userID int64, firstName string, amount int) (int, error) {
+	if s.isMongo() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		update := bson.M{"$inc": bson.M{"balance": amount}}
+		if firstName != "" {
+			update["$set"] = bson.M{"first_name": firstName}
+		}
+		opts := options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)
+		var doc coinDoc
+		err := s.coins.FindOneAndUpdate(ctx, bson.M{"chat_id": chatID, "user_id": userID}, update, opts).Decode(&doc)
+		if err != nil {
+			return 0, err
+		}
+		return doc.Balance, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -93,6 +180,17 @@ func (s *Store) AddCoins(chatID, userID int64, firstName string, amount int) (in
 }
 
 func (s *Store) GetBalance(chatID, userID int64) (int, error) {
+	if s.isMongo() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var doc coinDoc
+		err := s.coins.FindOne(ctx, bson.M{"chat_id": chatID, "user_id": userID}).Decode(&doc)
+		if err == mongo.ErrNoDocuments {
+			return 0, nil
+		}
+		return doc.Balance, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -112,18 +210,80 @@ type LeaderboardEntry struct {
 	Balance   int
 }
 
+// Leaderboard returns the top coin balances. chatID == 0 means "all chats"
+// (a global, all-time leaderboard) — same convention as WordleLeaderboard.
 func (s *Store) Leaderboard(chatID int64, limit int) ([]LeaderboardEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if limit <= 0 {
 		limit = 10
 	}
 
-	rows, err := s.db.Query(
-		`SELECT user_id, first_name, balance FROM coins WHERE chat_id = ? ORDER BY balance DESC LIMIT ?`,
-		chatID, limit,
-	)
+	if s.isMongo() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if chatID != 0 {
+			opts := options.Find().SetSort(bson.D{{Key: "balance", Value: -1}}).SetLimit(int64(limit))
+			cursor, err := s.coins.Find(ctx, bson.M{"chat_id": chatID}, opts)
+			if err != nil {
+				return nil, err
+			}
+			defer cursor.Close(ctx)
+			var docs []coinDoc
+			if err := cursor.All(ctx, &docs); err != nil {
+				return nil, err
+			}
+			out := make([]LeaderboardEntry, 0, len(docs))
+			for _, d := range docs {
+				out = append(out, LeaderboardEntry{UserID: d.UserID, FirstName: d.FirstName, Balance: d.Balance})
+			}
+			return out, nil
+		}
+
+		pipeline := mongo.Pipeline{
+			{{Key: "$group", Value: bson.M{
+				"_id":        "$user_id",
+				"first_name": bson.M{"$last": "$first_name"},
+				"balance":    bson.M{"$sum": "$balance"},
+			}}},
+			{{Key: "$sort", Value: bson.D{{Key: "balance", Value: -1}}}},
+			{{Key: "$limit", Value: int64(limit)}},
+		}
+		cursor, err := s.coins.Aggregate(ctx, pipeline)
+		if err != nil {
+			return nil, err
+		}
+		defer cursor.Close(ctx)
+		var rows []struct {
+			ID        int64  `bson:"_id"`
+			FirstName string `bson:"first_name"`
+			Balance   int    `bson:"balance"`
+		}
+		if err := cursor.All(ctx, &rows); err != nil {
+			return nil, err
+		}
+		out := make([]LeaderboardEntry, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, LeaderboardEntry{UserID: r.ID, FirstName: r.FirstName, Balance: r.Balance})
+		}
+		return out, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var rows *sql.Rows
+	var err error
+	if chatID != 0 {
+		rows, err = s.db.Query(
+			`SELECT user_id, first_name, balance FROM coins WHERE chat_id = ? ORDER BY balance DESC LIMIT ?`,
+			chatID, limit,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT user_id, MAX(first_name), SUM(balance) AS total FROM coins GROUP BY user_id ORDER BY total DESC LIMIT ?`,
+			limit,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +300,30 @@ func (s *Store) Leaderboard(chatID int64, limit int) ([]LeaderboardEntry, error)
 	return entries, rows.Err()
 }
 
+type wordleWinDoc struct {
+	ChatID      int64  `bson:"chat_id"`
+	UserID      int64  `bson:"user_id"`
+	FirstName   string `bson:"first_name"`
+	Points      int    `bson:"points"`
+	WordLength  int    `bson:"word_length"`
+	GuessesUsed int    `bson:"guesses_used"`
+	CreatedAt   int64  `bson:"created_at"`
+}
+
 // RecordWordleWin stores one finished Wordle win so the leaderboard/score
 // commands can look it up later.
 func (s *Store) RecordWordleWin(chatID, userID int64, firstName string, points, wordLength, guessesUsed int, when time.Time) error {
+	if s.isMongo() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := s.wordleWins.InsertOne(ctx, wordleWinDoc{
+			ChatID: chatID, UserID: userID, FirstName: firstName,
+			Points: points, WordLength: wordLength, GuessesUsed: guessesUsed,
+			CreatedAt: when.Unix(),
+		})
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -164,12 +345,59 @@ type WordleLeaderboardEntry struct {
 // WordleLeaderboard returns the top scorers. chatID == 0 means "all chats"
 // (global); wordLength == 0 means "any length". sinceUnix == 0 means "all time".
 func (s *Store) WordleLeaderboard(chatID int64, sinceUnix int64, wordLength, limit int) ([]WordleLeaderboardEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if limit <= 0 {
 		limit = 10
 	}
+
+	if s.isMongo() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		match := bson.M{}
+		if chatID != 0 {
+			match["chat_id"] = chatID
+		}
+		if sinceUnix != 0 {
+			match["created_at"] = bson.M{"$gte": sinceUnix}
+		}
+		if wordLength != 0 {
+			match["word_length"] = wordLength
+		}
+
+		pipeline := mongo.Pipeline{
+			{{Key: "$match", Value: match}},
+			{{Key: "$group", Value: bson.M{
+				"_id":        "$user_id",
+				"first_name": bson.M{"$last": "$first_name"},
+				"points":     bson.M{"$sum": "$points"},
+				"wins":       bson.M{"$sum": 1},
+			}}},
+			{{Key: "$sort", Value: bson.D{{Key: "points", Value: -1}}}},
+			{{Key: "$limit", Value: int64(limit)}},
+		}
+		cursor, err := s.wordleWins.Aggregate(ctx, pipeline)
+		if err != nil {
+			return nil, err
+		}
+		defer cursor.Close(ctx)
+		var rows []struct {
+			ID        int64  `bson:"_id"`
+			FirstName string `bson:"first_name"`
+			Points    int    `bson:"points"`
+			Wins      int    `bson:"wins"`
+		}
+		if err := cursor.All(ctx, &rows); err != nil {
+			return nil, err
+		}
+		out := make([]WordleLeaderboardEntry, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, WordleLeaderboardEntry{UserID: r.ID, FirstName: r.FirstName, Points: r.Points, Wins: r.Wins})
+		}
+		return out, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	query := `SELECT user_id, first_name, SUM(points) AS total_points, COUNT(*) AS wins
 		FROM wordle_wins WHERE 1=1`
@@ -198,9 +426,6 @@ func (s *Store) WordleLeaderboard(chatID int64, sinceUnix int64, wordLength, lim
 	var entries []WordleLeaderboardEntry
 	for rows.Next() {
 		var e WordleLeaderboardEntry
-		// first_name is taken per-row, so carry the latest one used by MAX-ish
-		// behavior is unnecessary here since GROUP BY user_id picks a single
-		// arbitrary row's first_name in SQLite, which is fine for display.
 		if err := rows.Scan(&e.UserID, &e.FirstName, &e.Points, &e.Wins); err != nil {
 			return nil, err
 		}
@@ -218,44 +443,17 @@ type WordleScore struct {
 // WordleScoreFor returns one user's total points, win count, and their rank
 // among everyone matching the same chat/time/length filters.
 func (s *Store) WordleScoreFor(chatID, userID int64, sinceUnix int64, wordLength int) (*WordleScore, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	where := `WHERE 1=1`
-	args := []interface{}{}
-	if chatID != 0 {
-		where += ` AND chat_id = ?`
-		args = append(args, chatID)
-	}
-	if sinceUnix != 0 {
-		where += ` AND created_at >= ?`
-		args = append(args, sinceUnix)
-	}
-	if wordLength != 0 {
-		where += ` AND word_length = ?`
-		args = append(args, wordLength)
-	}
-
-	query := fmt.Sprintf(`
-		WITH totals AS (
-			SELECT user_id, SUM(points) AS total_points, COUNT(*) AS wins
-			FROM wordle_wins %s
-			GROUP BY user_id
-		), ranked AS (
-			SELECT user_id, total_points, wins,
-			       RANK() OVER (ORDER BY total_points DESC) AS rnk
-			FROM totals
-		)
-		SELECT total_points, wins, rnk FROM ranked WHERE user_id = ?`, where)
-	args = append(args, userID)
-
-	var sc WordleScore
-	err := s.db.QueryRow(query, args...).Scan(&sc.Points, &sc.Wins, &sc.Rank)
-	if err == sql.ErrNoRows {
-		return &WordleScore{}, nil
-	}
+	// Rank is computed by pulling a generously large leaderboard slice and
+	// locating the user in it — simplest approach that works the same way
+	// whether we're on Mongo or SQLite.
+	list, err := s.WordleLeaderboard(chatID, sinceUnix, wordLength, 100000)
 	if err != nil {
 		return nil, err
 	}
-	return &sc, nil
+	for i, e := range list {
+		if e.UserID == userID {
+			return &WordleScore{Points: e.Points, Wins: e.Wins, Rank: i + 1}, nil
+		}
+	}
+	return &WordleScore{}, nil
 }
