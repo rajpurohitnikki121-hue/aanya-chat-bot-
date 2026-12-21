@@ -185,6 +185,8 @@ func (m *MongoStore) RecordUserChat(chatID, userID int64, userName string, point
 	}, nil
 }
 
+// GetBesties returns the most active chat partners. chatID == 0 means "all
+// chats" — a single global, all-time list combining every chat Ayra is in.
 func (m *MongoStore) GetBesties(chatID int64, limit int) ([]BestieStats, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -193,30 +195,72 @@ func (m *MongoStore) GetBesties(chatID int64, limit int) ([]BestieStats, error) 
 		limit = 10
 	}
 
-	opts := options.Find().
-		SetSort(bson.D{{Key: "points", Value: -1}, {Key: "total_chats", Value: -1}}).
-		SetLimit(int64(limit))
+	if chatID != 0 {
+		opts := options.Find().
+			SetSort(bson.D{{Key: "points", Value: -1}, {Key: "total_chats", Value: -1}}).
+			SetLimit(int64(limit))
 
-	cursor, err := m.besties.Find(ctx, bson.M{"chat_id": chatID}, opts)
+		cursor, err := m.besties.Find(ctx, bson.M{"chat_id": chatID}, opts)
+		if err != nil {
+			return nil, err
+		}
+		defer cursor.Close(ctx)
+
+		var docs []MongoBestieDoc
+		if err := cursor.All(ctx, &docs); err != nil {
+			return nil, err
+		}
+
+		out := make([]BestieStats, 0, len(docs))
+		for _, d := range docs {
+			out = append(out, BestieStats{
+				ChatID:     d.ChatID,
+				UserID:     d.UserID,
+				UserName:   d.UserName,
+				TotalChats: d.TotalChats,
+				Points:     d.Points,
+				Nickname:   d.Nickname,
+			})
+		}
+		return out, nil
+	}
+
+	pipeline := mongo.Pipeline{
+		{{Key: "$group", Value: bson.M{
+			"_id":         "$user_id",
+			"user_name":   bson.M{"$last": "$user_name"},
+			"nickname":    bson.M{"$last": "$nickname"},
+			"total_chats": bson.M{"$sum": "$total_chats"},
+			"points":      bson.M{"$sum": "$points"},
+		}}},
+		{{Key: "$sort", Value: bson.D{{Key: "points", Value: -1}, {Key: "total_chats", Value: -1}}}},
+		{{Key: "$limit", Value: int64(limit)}},
+	}
+	cursor, err := m.besties.Aggregate(ctx, pipeline)
 	if err != nil {
 		return nil, err
 	}
 	defer cursor.Close(ctx)
 
-	var docs []MongoBestieDoc
-	if err := cursor.All(ctx, &docs); err != nil {
+	var rows []struct {
+		ID         int64  `bson:"_id"`
+		UserName   string `bson:"user_name"`
+		Nickname   string `bson:"nickname"`
+		TotalChats int    `bson:"total_chats"`
+		Points     int    `bson:"points"`
+	}
+	if err := cursor.All(ctx, &rows); err != nil {
 		return nil, err
 	}
 
-	out := make([]BestieStats, 0, len(docs))
-	for _, d := range docs {
+	out := make([]BestieStats, 0, len(rows))
+	for _, r := range rows {
 		out = append(out, BestieStats{
-			ChatID:     d.ChatID,
-			UserID:     d.UserID,
-			UserName:   d.UserName,
-			TotalChats: d.TotalChats,
-			Points:     d.Points,
-			Nickname:   d.Nickname,
+			UserID:     r.ID,
+			UserName:   r.UserName,
+			TotalChats: r.TotalChats,
+			Points:     r.Points,
+			Nickname:   r.Nickname,
 		})
 	}
 	return out, nil
