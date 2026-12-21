@@ -142,6 +142,8 @@ func (s *SQLiteStore) RecordUserChat(chatID, userID int64, userName string, poin
 	return &st, nil
 }
 
+// GetBesties returns the most active chat partners. chatID == 0 means "all
+// chats" — a single global, all-time list combining every chat Ayra is in.
 func (s *SQLiteStore) GetBesties(chatID int64, limit int) ([]BestieStats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -150,13 +152,25 @@ func (s *SQLiteStore) GetBesties(chatID int64, limit int) ([]BestieStats, error)
 		limit = 10
 	}
 
-	rows, err := s.db.Query(`
-		SELECT chat_id, user_id, user_name, total_chats, points, nickname
-		FROM besties
-		WHERE chat_id = ?
-		ORDER BY points DESC, total_chats DESC
-		LIMIT ?
-	`, chatID, limit)
+	var rows *sql.Rows
+	var err error
+	if chatID != 0 {
+		rows, err = s.db.Query(`
+			SELECT chat_id, user_id, user_name, total_chats, points, nickname
+			FROM besties
+			WHERE chat_id = ?
+			ORDER BY points DESC, total_chats DESC
+			LIMIT ?
+		`, chatID, limit)
+	} else {
+		rows, err = s.db.Query(`
+			SELECT 0, user_id, MAX(user_name), SUM(total_chats), SUM(points), MAX(nickname)
+			FROM besties
+			GROUP BY user_id
+			ORDER BY SUM(points) DESC, SUM(total_chats) DESC
+			LIMIT ?
+		`, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
