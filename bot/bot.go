@@ -205,15 +205,26 @@ func (kb *KavyaBot) registerHandlers() {
 		return c.Send(greeting)
 	})
 
-	bestiesHandler := func(c tele.Context) error {
+	bestiesHandler := func(c tele.Context) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("PANIC in /besties handler: %v", r)
+				err = c.Send("besties load nahi hui, thodi der baad try karo")
+			}
+		}()
+
 		scopeID := int64(0) // 0 = global (all chats, all-time) — the default
 		title := "💖 *Ayra Besties — Globally (All Time)*\n\n"
-		if strings.Contains(strings.ToLower(c.Message().Payload), "here") {
+		if c.Message() != nil && strings.Contains(strings.ToLower(c.Message().Payload), "here") {
 			scopeID = c.Chat().ID
 			title = "💖 *Ayra Besties — This Chat*\n\n"
 		}
-		list, err := kb.store.GetBesties(scopeID, 10)
-		if err != nil || len(list) == 0 {
+		list, gberr := kb.store.GetBesties(scopeID, 10)
+		if gberr != nil {
+			log.Printf("GetBesties error: %v", gberr)
+			return c.Send("besties load nahi hui, thodi der baad try karo")
+		}
+		if len(list) == 0 {
 			return c.Send("Abhi tak kisi ki bestie stats nahi bani — roz baatein karo!")
 		}
 		var sb strings.Builder
@@ -239,15 +250,26 @@ func (kb *KavyaBot) registerHandlers() {
 		return c.Send(fmt.Sprintf("🪙 Tumhare paas %d coins hain", balance))
 	})
 
-	kb.teleBot.Handle("/leaderboard", func(c tele.Context) error {
+	kb.teleBot.Handle("/leaderboard", func(c tele.Context) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("PANIC in /leaderboard handler: %v", r)
+				err = c.Send("leaderboard load nahi hui, thodi der baad try karo")
+			}
+		}()
+
 		scopeID := int64(0) // 0 = global (all chats, all-time) — the default
 		heading := "🏆 Leaderboard — Globally (All Time):\n"
-		if strings.Contains(strings.ToLower(c.Message().Payload), "here") {
+		if c.Message() != nil && strings.Contains(strings.ToLower(c.Message().Payload), "here") {
 			scopeID = c.Chat().ID
 			heading = "🏆 Leaderboard — This Chat:\n"
 		}
-		entries, err := kb.gamesStore.Leaderboard(scopeID, 10)
-		if err != nil || len(entries) == 0 {
+		entries, lberr := kb.gamesStore.Leaderboard(scopeID, 10)
+		if lberr != nil {
+			log.Printf("Leaderboard error: %v", lberr)
+			return c.Send("leaderboard load nahi hui, thodi der baad try karo")
+		}
+		if len(entries) == 0 {
 			return c.Send("Abhi tak koi coins nahi kamaya — games khelo! /truthdare /quiz /tictactoe /snake")
 		}
 		text := heading
