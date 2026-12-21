@@ -364,7 +364,7 @@ type leaderboardArgs struct {
 }
 
 func parseLeaderboardArgs(args []string) leaderboardArgs {
-	out := leaderboardArgs{scope: "group", period: "all"}
+	out := leaderboardArgs{scope: "global", period: "all"}
 	for _, a := range args {
 		a = strings.ToLower(strings.TrimSpace(a))
 		switch a {
