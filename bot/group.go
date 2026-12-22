@@ -5,6 +5,7 @@ import (
 	"html"
 	"log"
 	"math/rand"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -14,20 +15,21 @@ import (
 )
 
 const (
-	deadAfter  = 1 * time.Hour
+	deadAfter  = 3 * time.Hour
 	maxTags    = 5
 	floodCount = 6
 	floodSpan  = 8 * time.Second
 )
 
 type groupState struct {
-	chat    *tele.Chat
-	members map[int64]string
-	lastMsg time.Time
-	revived bool
-	active  bool
-	protect bool
-	recent  map[int64][]time.Time
+	chat       *tele.Chat
+	members    map[int64]string
+	lastMsg    time.Time
+	revived    bool
+	active     bool
+	protect    bool
+	recent     map[int64][]time.Time
+	lastTagged map[int64]time.Time // last time each member was pinged in a revive message
 }
 
 var (
@@ -78,7 +80,7 @@ func isGroup(chat *tele.Chat) bool {
 func stateOf(chat *tele.Chat) *groupState {
 	g, ok := groups[chat.ID]
 	if !ok {
-		g = &groupState{chat: chat, active: true, members: map[int64]string{}, recent: map[int64][]time.Time{}}
+		g = &groupState{chat: chat, active: true, members: map[int64]string{}, recent: map[int64][]time.Time{}, lastTagged: map[int64]time.Time{}}
 		groups[chat.ID] = g
 	}
 	return g
@@ -199,12 +201,28 @@ func (kb *KavyaBot) reviveLoop() {
 			if !g.active || g.revived || time.Since(g.lastMsg) < deadAfter {
 				continue
 			}
+
+			ids := make([]int64, 0, len(g.members))
+			for id := range g.members {
+				ids = append(ids, id)
+			}
+			// Shuffle first so members never-tagged-before (zero time) tie-break
+			// randomly, then stable-sort so the least-recently-tagged members
+			// come first — this rotates who gets pinged instead of always
+			// hitting the same few faces every time the group goes quiet.
+			rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+			sort.SliceStable(ids, func(i, j int) bool {
+				return g.lastTagged[ids[i]].Before(g.lastTagged[ids[j]])
+			})
+			if len(ids) > maxTags {
+				ids = ids[:maxTags]
+			}
+
+			now := time.Now()
 			var tags []string
-			for id, name := range g.members {
-				tags = append(tags, fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, id, html.EscapeString(name)))
-				if len(tags) == maxTags {
-					break
-				}
+			for _, id := range ids {
+				tags = append(tags, fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, id, html.EscapeString(g.members[id])))
+				g.lastTagged[id] = now
 			}
 			g.revived = true
 			jobs = append(jobs, job{g.chat, strings.Join(tags, " ") + " " + reviveLines[rand.Intn(len(reviveLines))]})
