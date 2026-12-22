@@ -261,6 +261,9 @@ func (kb *KavyaBot) registerUserCommands() {
 	kb.registerBroadcast()
 
 	kb.teleBot.Handle("/stats", func(c tele.Context) error {
+		if c.Sender() == nil || !kb.isSudo(c.Sender().ID) {
+			return c.Send("ye command sirf admin/owner ke liye h 🙅")
+		}
 		showNames := c.Chat().Type == tele.ChatPrivate && c.Sender().ID == kb.cfg.OwnerID
 
 		userMu.Lock()
