@@ -106,10 +106,12 @@ func NewKavyaBot(cfg *config.Config) (*KavyaBot, error) {
 
 	kb.teleBot.Use(kb.groupGuard)
 	kb.loadUsers()
+	kb.loadSudo()
 	kb.teleBot.Use(kb.trackUser)
 	kb.teleBot.Use(kb.afkGuard)
 	kb.registerHandlers()
 	kb.registerUserCommands()
+	kb.registerSudo()
 	kb.registerFun()
 	kb.registerGroupFeatures()
 	games.RegisterTruthOrDare(kb.teleBot, kb.gamesStore)
