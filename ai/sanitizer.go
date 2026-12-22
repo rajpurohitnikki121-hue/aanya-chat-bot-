@@ -9,6 +9,13 @@ var (
 	spaceRegex      = regexp.MustCompile(`\s+`)
 	replyTextRegex  = regexp.MustCompile(`"reply_text"\s*:\s*"((?:[^"\\]|\\.)*)"`)
 	looksLikeToolJS = regexp.MustCompile(`"reply_text"\s*:`)
+
+	// profanityRegex is a safety net: even though the system prompt tells
+	// the model to never use gaalis/swear words, a weaker fallback model
+	// can slip up. This scrubs common Hindi/English swear words out of
+	// every reply before it's ever sent, regardless of which AI provider
+	// generated it.
+	profanityRegex = regexp.MustCompile(`(?i)\b(madarchod|madharchod|behenchod|bahenchod|behnchod|bhosdi(?:ke|wala)?|bhosda|chutiya+|chutiye|chutia|randi|gandu|gaand(?:u)?|harami|haraami|lund|loda|lodu|bsdk|bkl|bakchod|chodu|chutad|kamine|bhadwa|chutmarike|madarjaat|fuck(?:ing|er|ed)?|mother\s*fuck\w*|shit|bitch(?:es)?|bastard|asshole|slut|whore|cunt)\b`)
 )
 
 // CleanModelText guards against a fallback AI provider echoing the
@@ -44,6 +51,7 @@ func SanitizeText(text string) string {
 	}
 
 	text = strings.ToLower(text)
+	text = profanityRegex.ReplaceAllString(text, "")
 	text = spaceRegex.ReplaceAllString(text, " ")
 	text = strings.TrimSpace(text)
 
